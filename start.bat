@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 
-if not exist "node_modules" (
+if not exist "node_modules\@radix-ui\react-popover" (
   echo Installing dependencies...
   call npm install
 )
