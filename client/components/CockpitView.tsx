@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../types';
-import { fmtUsd as formatUsd } from '../utils/format';
+import { fmtUsd as formatUsd, maskAccountName } from '../utils/format';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/Popover';
 import { ResizableBottomPane } from './ui/ResizableBottomPane';
 import { Switch } from './ui/Switch';
@@ -166,8 +166,13 @@ export function CockpitView({
     (a) => a.id !== leaderId && activeGroup?.followers[a.id]?.enabled,
   ).length;
 
+  const formatAccountLabel = (acc: { name: string; nickname: string }) => {
+    const visibleName = maskAccountName(acc.name, privacyMode);
+    return acc.nickname ? `${acc.nickname} (${visibleName})` : visibleName;
+  };
+
   const accountNameById = new Map(
-    state.accounts.map((a) => [a.id, a.nickname ? `${a.nickname} (${a.name})` : a.name]),
+    state.accounts.map((a) => [a.id, formatAccountLabel(a)]),
   );
 
   const counts: Record<FeedFilter, number> = {
@@ -239,7 +244,7 @@ export function CockpitView({
                 totalDayPnl >= 0 ? 'text-profit' : 'text-loss'
               }`}
             >
-              {fmtUsd(totalDayPnl, true)}
+              {formatUsd(totalDayPnl, { showPlus: true })}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -469,7 +474,7 @@ export function CockpitView({
                           title="Click to edit nickname"
                           className="inline-flex items-center gap-1.5 hover:text-brand-blue cursor-pointer text-left"
                         >
-                          <span>{acc.nickname ? `${acc.nickname} (${acc.name})` : acc.name}</span>
+                          <span>{formatAccountLabel(acc)}</span>
                           <span className="material-symbols-outlined text-[13px] text-dark-on-muted" aria-hidden="true">
                             edit
                           </span>
