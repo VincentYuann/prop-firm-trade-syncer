@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CalendarItem } from '../types';
 import { AlertBanner } from './ui/AlertBanner';
+import { Checkbox } from './ui/Checkbox';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/Popover';
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'NZD', 'CNY'] as const;
 const IMPACTS = ['High', 'Medium', 'Low'] as const;
@@ -31,26 +33,6 @@ export function CalendarView() {
   const [error, setError] = useState<string | null>(null);
   const [selectedCurrencies, setSelectedCurrencies] = useState<Set<string>>(() => new Set(['USD']));
   const [selectedImpacts, setSelectedImpacts] = useState<Set<string>>(() => new Set(['High', 'Medium']));
-  const [openMenu, setOpenMenu] = useState<'currency' | 'impact' | null>(null);
-
-  const menuContainerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const onPointerDown = (e: PointerEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, []);
 
   const loadCalendar = useCallback(async () => {
     setLoading(true);
@@ -142,96 +124,80 @@ export function CalendarView() {
           </p>
         </div>
 
-        <div ref={menuContainerRef} className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <button
-              type="button"
-              aria-haspopup="true"
-              aria-expanded={openMenu === 'currency'}
-              onClick={() => setOpenMenu((m) => (m === 'currency' ? null : 'currency'))}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface cursor-pointer"
-            >
-              <span className="text-dark-on-muted">Currency:</span>
-              <span className="font-mono">{currencySummary}</span>
-              <span className="material-symbols-outlined text-[16px] text-dark-on-muted" aria-hidden="true">
-                expand_more
-              </span>
-            </button>
-
-            {openMenu === 'currency' && (
-              <div className="absolute right-0 mt-1 w-44 p-2 rounded-md bg-dark-surface border border-dark-border shadow-xl z-20 flex flex-col gap-1">
-                <label className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high text-[12px] font-semibold cursor-pointer border-b border-dark-border pb-1.5 mb-0.5">
-                  <input
-                    type="checkbox"
-                    checked={selectedCurrencies.size === 0}
-                    onChange={() => setSelectedCurrencies(new Set())}
-                    className="w-3.5 h-3.5 accent-brand-blue"
+        <div className="flex flex-wrap items-center gap-2">
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface cursor-pointer"
+              >
+                <span className="text-dark-on-muted">Currency:</span>
+                <span className="font-mono">{currencySummary}</span>
+                <span className="material-symbols-outlined text-[16px] text-dark-on-muted" aria-hidden="true">
+                  expand_more
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-44 p-2 rounded-md flex flex-col gap-1">
+              <label className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high text-[12px] font-semibold cursor-pointer border-b border-dark-border pb-1.5 mb-0.5">
+                <Checkbox
+                  checked={selectedCurrencies.size === 0}
+                  onCheckedChange={() => setSelectedCurrencies(new Set())}
+                />
+                <span>All Currencies</span>
+              </label>
+              {CURRENCIES.map((code) => (
+                <label
+                  key={code}
+                  className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high font-mono text-[12px] cursor-pointer"
+                >
+                  <Checkbox
+                    checked={selectedCurrencies.has(code)}
+                    onCheckedChange={() => toggleCurrency(code)}
                   />
-                  <span>All Currencies</span>
+                  <span>{code}</span>
                 </label>
-                {CURRENCIES.map((code) => (
-                  <label
-                    key={code}
-                    className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high font-mono text-[12px] cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedCurrencies.has(code)}
-                      onChange={() => toggleCurrency(code)}
-                      className="w-3.5 h-3.5 accent-brand-blue"
-                    />
-                    <span>{code}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
+              ))}
+            </PopoverContent>
+          </Popover>
 
-          <div className="relative">
-            <button
-              type="button"
-              aria-haspopup="true"
-              aria-expanded={openMenu === 'impact'}
-              onClick={() => setOpenMenu((m) => (m === 'impact' ? null : 'impact'))}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface cursor-pointer"
-            >
-              <span className="text-dark-on-muted">Impact:</span>
-              <span>{impactSummary}</span>
-              <span className="material-symbols-outlined text-[16px] text-dark-on-muted" aria-hidden="true">
-                expand_more
-              </span>
-            </button>
-
-            {openMenu === 'impact' && (
-              <div className="absolute right-0 mt-1 w-44 p-2 rounded-md bg-dark-surface border border-dark-border shadow-xl z-20 flex flex-col gap-1">
-                <label className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high text-[12px] font-semibold cursor-pointer border-b border-dark-border pb-1.5 mb-0.5">
-                  <input
-                    type="checkbox"
-                    checked={selectedImpacts.size === 0}
-                    onChange={() => setSelectedImpacts(new Set())}
-                    className="w-3.5 h-3.5 accent-brand-blue"
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface cursor-pointer"
+              >
+                <span className="text-dark-on-muted">Impact:</span>
+                <span>{impactSummary}</span>
+                <span className="material-symbols-outlined text-[16px] text-dark-on-muted" aria-hidden="true">
+                  expand_more
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-44 p-2 rounded-md flex flex-col gap-1">
+              <label className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high text-[12px] font-semibold cursor-pointer border-b border-dark-border pb-1.5 mb-0.5">
+                <Checkbox
+                  checked={selectedImpacts.size === 0}
+                  onCheckedChange={() => setSelectedImpacts(new Set())}
+                />
+                <span>All Impacts</span>
+              </label>
+              {IMPACTS.map((imp) => (
+                <label
+                  key={imp}
+                  className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high text-[12px] cursor-pointer"
+                >
+                  <Checkbox
+                    checked={selectedImpacts.has(imp)}
+                    onCheckedChange={() => toggleImpact(imp)}
                   />
-                  <span>All Impacts</span>
+                  <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${impactStyle(imp)}`}>
+                    {imp}
+                  </span>
                 </label>
-                {IMPACTS.map((imp) => (
-                  <label
-                    key={imp}
-                    className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-surface-high text-[12px] cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedImpacts.has(imp)}
-                      onChange={() => toggleImpact(imp)}
-                      className="w-3.5 h-3.5 accent-brand-blue"
-                    />
-                    <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${impactStyle(imp)}`}>
-                      {imp}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
+              ))}
+            </PopoverContent>
+          </Popover>
         </div>
       </div>
 

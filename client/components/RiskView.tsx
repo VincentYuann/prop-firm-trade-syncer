@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AccountView, AppState, RiskConfig } from '../types';
 import { fmtUsd as formatUsd } from '../utils/format';
+import { Checkbox } from './ui/Checkbox';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/Select';
 
 interface LockRequestItem {
   accountId: number;
@@ -250,22 +252,24 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
-                        <select
-                          aria-label={`Lock duration for ${acc.name}`}
-                          value={selectedDurations[acc.id] ?? ''}
+                        <Select
+                          value={selectedDurations[acc.id] || undefined}
                           disabled={risk.sessionLocked || status.locked}
-                          onChange={(e) =>
-                            setSelectedDurations((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                          onValueChange={(nextValue) =>
+                            setSelectedDurations((prev) => ({ ...prev, [acc.id]: nextValue }))
                           }
-                          className="w-48 px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px] text-dark-on-surface disabled:opacity-45"
                         >
-                          <option value="">Select duration</option>
-                          {LOCK_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                          <SelectTrigger aria-label={`Lock duration for ${acc.name}`} className="w-48">
+                            <SelectValue placeholder="Select duration" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {LOCK_OPTIONS.map((opt) => (
+                              <SelectItem key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         {status.locked ? (
@@ -366,12 +370,10 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
               <label className="flex items-center gap-2 text-[13px] font-medium cursor-pointer">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={risk.dllEnabled}
                   disabled={risk.intradayLocked}
-                  onChange={(e) => onUpdateRisk({ dllEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-brand-blue"
+                  onCheckedChange={(checked) => onUpdateRisk({ dllEnabled: checked === true })}
                 />
                 <span>Daily Loss Limit ($)</span>
               </label>
@@ -395,12 +397,10 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
 
             <div className="flex items-center justify-between gap-3">
               <label className="flex items-center gap-2 text-[13px] font-medium cursor-pointer">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={risk.dptEnabled}
                   disabled={risk.intradayLocked}
-                  onChange={(e) => onUpdateRisk({ dptEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-brand-blue"
+                  onCheckedChange={(checked) => onUpdateRisk({ dptEnabled: checked === true })}
                 />
                 <span>Daily Profit Lock ($)</span>
               </label>
@@ -429,11 +429,9 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                 <div className="font-medium">Flat-Position Failsafe</div>
                 <div className="text-[12px] text-dark-on-muted">Flatten Follower if Leader goes flat</div>
               </div>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={state.failsafe}
-                onChange={(e) => onToggleFailsafe(e.target.checked)}
-                className="w-4 h-4 accent-brand-blue"
+                onCheckedChange={(checked) => onToggleFailsafe(checked === true)}
               />
             </label>
 
@@ -446,16 +444,14 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                     : 'Prevent editing limits until 17:00 CT'}
                 </div>
               </div>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={risk.intradayLocked}
                 disabled={risk.intradayLocked}
-                onChange={(e) => {
-                  if (e.target.checked) {
+                onCheckedChange={(checked) => {
+                  if (checked === true) {
                     onUpdateRisk({ intradayLocked: true });
                   }
                 }}
-                className="w-4 h-4 accent-brand-blue disabled:opacity-60"
               />
             </label>
           </div>

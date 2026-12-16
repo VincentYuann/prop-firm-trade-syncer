@@ -12,9 +12,15 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit"
   },
   "dependencies": {
+    "@radix-ui/react-checkbox": "^1.4.5",
+    "@radix-ui/react-popover": "^1.4.0",
+    "@radix-ui/react-select": "^2.5.0",
+    "@radix-ui/react-switch": "^1.4.5",
+    "clsx": "^2.1.1",
     "playwright-core": "^1.50.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
     "ws": "^8.18.1"
   },
   "devDependencies": {

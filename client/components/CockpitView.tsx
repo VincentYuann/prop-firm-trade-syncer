@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../types';
 import { fmtUsd as formatUsd } from '../utils/format';
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/Popover';
 import { ResizableBottomPane } from './ui/ResizableBottomPane';
+import { Switch } from './ui/Switch';
 
 interface CockpitViewProps {
   state: AppState;
@@ -21,6 +23,96 @@ interface CockpitViewProps {
 }
 
 type FeedFilter = 'All' | 'Open' | 'Filled' | 'Canceled' | 'Rejected';
+
+const RATIO_PRESETS = [0.5, 1, 2, 3] as const;
+
+interface RatioComboboxProps {
+  accountName: string;
+  value: number;
+  onChange: (ratio: number) => Promise<boolean> | void;
+}
+
+function RatioCombobox({ accountName, value, onChange }: RatioComboboxProps) {
+  const [draft, setDraft] = useState(String(value));
+  const [open, setOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commitDraft = () => {
+    const parsed = Number(draft);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 100) {
+      if (parsed !== value) void onChange(parsed);
+    } else {
+      setDraft(String(value));
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverAnchor asChild>
+        <div className="inline-flex items-center h-6 rounded bg-dark-surface border border-dark-border hover:border-dark-on-muted/40 focus-within:border-brand-blue transition-colors">
+          <div
+            onClick={() => inputRef.current?.focus()}
+            className="inline-flex items-center pl-2 pr-1 h-full cursor-text"
+          >
+            <input
+              ref={inputRef}
+              type="number"
+              min={0.5}
+              max={100}
+              step="any"
+              aria-label={`Ratio for ${accountName}`}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitDraft}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                }
+              }}
+              style={{ width: `${Math.min(5, Math.max(1, draft.length))}ch` }}
+              className="bg-transparent p-0 font-mono text-[12px] leading-none text-dark-on-surface text-left focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+            <span className="font-mono text-[12px] leading-none text-dark-on-muted select-none">x</span>
+          </div>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Ratio presets for ${accountName}`}
+              className="pl-1 pr-1.5 h-full inline-flex items-center text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                expand_more
+              </span>
+            </button>
+          </PopoverTrigger>
+        </div>
+      </PopoverAnchor>
+
+      <PopoverContent align="start" className="w-16 p-1 flex flex-col">
+        {RATIO_PRESETS.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            onClick={() => {
+              setDraft(String(preset));
+              setOpen(false);
+              if (preset !== value) void onChange(preset);
+            }}
+            className={`px-2 py-1 rounded-sm text-left font-mono text-[12px] hover:bg-dark-surface-high cursor-pointer ${
+              preset === value ? 'text-brand-blue font-semibold' : 'text-dark-on-surface'
+            }`}
+          >
+            {preset}x
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 export function CockpitView({
   state,
@@ -326,26 +418,11 @@ export function CockpitView({
                           crown
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={followerCfg.enabled}
+                        <Switch
+                          checked={followerCfg.enabled}
+                          onCheckedChange={(checked) => onToggleFollower(acc.id, checked)}
                           aria-label={`Toggle follow for ${acc.name}`}
-                          onClick={() => onToggleFollower(acc.id, !followerCfg.enabled)}
-                          className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors ${
-                            followerCfg.enabled
-                              ? 'bg-brand-blue'
-                              : 'bg-dark-surface-high border border-dark-border'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-4 w-4 rounded-full transition-transform ${
-                              followerCfg.enabled
-                                ? 'translate-x-5 bg-on-brand-blue'
-                                : 'translate-x-0 bg-dark-on-muted'
-                            }`}
-                          />
-                        </button>
+                        />
                       )}
                     </td>
 
@@ -472,17 +549,11 @@ export function CockpitView({
                       {isLeader ? (
                         <span className="font-mono text-[12px] text-dark-on-muted">1x</span>
                       ) : (
-                        <select
-                          aria-label={`Ratio for ${acc.name}`}
+                        <RatioCombobox
+                          accountName={acc.name}
                           value={followerCfg.ratio}
-                          onChange={(e) => onChangeRatio(acc.id, Number(e.target.value))}
-                          className="rounded bg-dark-surface border border-dark-border font-mono text-[12px] text-dark-on-surface py-0.5 px-2"
-                        >
-                          <option value={0.5}>0.5x</option>
-                          <option value={1}>1x</option>
-                          <option value={2}>2x</option>
-                          <option value={3}>3x</option>
-                        </select>
+                          onChange={(nextRatio) => onChangeRatio(acc.id, nextRatio)}
+                        />
                       )}
                     </td>
 
