@@ -34,7 +34,6 @@ const INITIAL_STATE: AppState = {
     intradayLocked: false,
     sessionLocked: false,
     lockReason: '',
-    accountLocks: {},
   },
   logs: [],
 };

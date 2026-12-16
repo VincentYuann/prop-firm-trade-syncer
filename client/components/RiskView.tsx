@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AccountView, AppState, RiskConfig } from '../types';
 import { fmtUsd as formatUsd } from '../utils/format';
 
@@ -25,7 +25,15 @@ const LOCK_OPTIONS: Array<{ value: string; minutes: number; label: string }> = [
 export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe }: RiskViewProps) {
   const { risk, accounts } = state;
   const [selectedDurations, setSelectedDurations] = useState<Record<number, string>>({});
+  const [pendingConfirmLocks, setPendingConfirmLocks] = useState<LockRequestItem[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const lockDialogRef = useRef<HTMLDialogElement>(null);
+
+  const openLockConfirm = (locks: LockRequestItem[]) => {
+    if (locks.length === 0) return;
+    setPendingConfirmLocks(locks);
+    lockDialogRef.current?.showModal();
+  };
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -44,18 +52,21 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
 
   const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus });
 
-  const getAccountLockStatus = (accountId: number) => {
+  const getAccountLockStatus = (acc: AccountView) => {
     if (risk.sessionLocked) {
       return { locked: true, label: 'Locked (Global session lock)' };
     }
-    const lock = risk.accountLocks?.[accountId];
-    if (!lock) return { locked: false, label: 'Not locked' };
-    if (lock.lockedUntil === -1) return { locked: true, label: 'Locked until 17:00 CT' };
-    if (typeof lock.lockedUntil === 'number' && lock.lockedUntil > now) {
-      const minsLeft = Math.max(1, Math.ceil((lock.lockedUntil - now) / 60_000));
-      return { locked: true, label: `Locked (${minsLeft}m left)` };
+    if (!acc.lockout?.locked) {
+      return { locked: false, label: 'Not locked' };
     }
-    return { locked: false, label: 'Not locked' };
+    if (acc.lockout.expirationTime) {
+      const expMs = Date.parse(acc.lockout.expirationTime);
+      if (Number.isFinite(expMs) && expMs > now) {
+        const minsLeft = Math.max(1, Math.ceil((expMs - now) / 60_000));
+        return { locked: true, label: `Locked (${minsLeft}m left)` };
+      }
+    }
+    return { locked: true, label: 'Locked' };
   };
 
   const renderBrokerRisk = (acc: AccountView) => {
@@ -139,16 +150,13 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
           <div>
             <h3 className="font-headline text-[15px] font-semibold">Choose which accounts to lock</h3>
             <p className="text-[12px] text-dark-on-muted">
-              Locked accounts are skipped by the copier until the timer expires or you unlock them.
+              Sends Tradovate&apos;s server-side lockout: flattens open positions and blocks all orders until expired.
             </p>
           </div>
           <button
             type="button"
-            disabled={pendingBatchLocks.length === 0}
-            onClick={() => {
-              onLockAccounts(pendingBatchLocks);
-              setSelectedDurations({});
-            }}
+            disabled={pendingBatchLocks.length === 0 || !state.connection.hasToken}
+            onClick={() => openLockConfirm(pendingBatchLocks)}
             className="px-3.5 py-1.5 rounded bg-master-gold text-dark-bg text-[12px] font-semibold disabled:opacity-35 cursor-pointer"
           >
             Lock selected ({pendingBatchLocks.length})
@@ -176,7 +184,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                 </tr>
               ) : (
                 accounts.map((acc) => {
-                  const status = getAccountLockStatus(acc.id);
+                  const status = getAccountLockStatus(acc);
                   const pct = acc.cashBalance > 0 ? (acc.realizedPnL / acc.cashBalance) * 100 : 0;
                   return (
                     <tr key={acc.id} className="hover:bg-dark-surface-high">
@@ -211,7 +219,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                         <select
                           aria-label={`Lock duration for ${acc.name}`}
                           value={selectedDurations[acc.id] ?? ''}
-                          disabled={risk.sessionLocked}
+                          disabled={risk.sessionLocked || status.locked}
                           onChange={(e) =>
                             setSelectedDurations((prev) => ({ ...prev, [acc.id]: e.target.value }))
                           }
@@ -226,16 +234,10 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                         </select>
                       </td>
                       <td className="px-4 py-2.5 text-right">
-                        {status.locked && !risk.sessionLocked ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onLockAccounts([{ accountId: acc.id, durationMinutes: null, label: 'Unlocked' }])
-                            }
-                            className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface cursor-pointer"
-                          >
-                            Unlock
-                          </button>
+                        {status.locked ? (
+                          <span className="inline-block px-2.5 py-1 rounded bg-flatten-red/15 border border-loss/35 text-[11px] font-semibold text-loss">
+                            Locked
+                          </span>
                         ) : (
                           <button
                             type="button"
@@ -243,14 +245,9 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                             onClick={() => {
                               const opt = LOCK_OPTIONS.find((o) => o.value === selectedDurations[acc.id]);
                               if (!opt) return;
-                              onLockAccounts([
+                              openLockConfirm([
                                 { accountId: acc.id, durationMinutes: opt.minutes, label: opt.label },
                               ]);
-                              setSelectedDurations((prev) => {
-                                const next = { ...prev };
-                                delete next[acc.id];
-                                return next;
-                              });
                             }}
                             className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-35 cursor-pointer"
                           >
@@ -414,6 +411,70 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
           </div>
         </div>
       </section>
+
+      <dialog
+        ref={lockDialogRef}
+        aria-labelledby="lock-confirm-title"
+        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
+      >
+        <h2 id="lock-confirm-title" className="font-headline text-[16px] font-semibold">
+          Confirm Tradovate Account Lockout
+        </h2>
+        <p className="mt-2 text-[13px] text-dark-on-muted">
+          Tradovate will immediately flatten any open positions on these account(s) and reject all new orders on
+          Tradovate/TradingView until the timer expires.{' '}
+          <strong className="text-dark-on-surface">This cannot be unlocked early:</strong>
+        </p>
+        <ul className="mt-3 flex flex-col gap-1.5">
+          {pendingConfirmLocks.map((item) => {
+            const acc = accounts.find((a) => a.id === item.accountId);
+            const name = acc ? (acc.nickname ? `${acc.nickname} (${acc.name})` : acc.name) : String(item.accountId);
+            return (
+              <li
+                key={item.accountId}
+                className="px-3 py-1.5 rounded bg-dark-bg border border-dark-border flex items-center justify-between text-[12px]"
+              >
+                <span className="font-mono font-semibold text-dark-on-surface">{name}</span>
+                <span className="text-loss font-semibold">{item.label}</span>
+              </li>
+            );
+          })}
+        </ul>
+        <form
+          method="dialog"
+          className="mt-4 flex justify-end gap-2"
+          onSubmit={(e) => {
+            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+            if (submitter?.value === 'confirm' && pendingConfirmLocks.length > 0) {
+              onLockAccounts(pendingConfirmLocks);
+              setSelectedDurations((prev) => {
+                const next = { ...prev };
+                for (const item of pendingConfirmLocks) {
+                  delete next[item.accountId];
+                }
+                return next;
+              });
+            }
+            setPendingConfirmLocks([]);
+          }}
+        >
+          <button
+            type="submit"
+            value="cancel"
+            autoFocus
+            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            value="confirm"
+            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
+          >
+            Lock Account{pendingConfirmLocks.length > 1 ? 's' : ''}
+          </button>
+        </form>
+      </dialog>
     </div>
   );
 }

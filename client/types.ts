@@ -21,6 +21,10 @@ export interface AccountView {
     adminAction?: string;
     status?: string;
   } | null;
+  lockout: {
+    locked: boolean;
+    expirationTime: string | null;
+  } | null;
 }
 
 export interface PositionView {
@@ -53,11 +57,6 @@ export interface SyncGroup {
   followers: Record<number, { enabled: boolean; ratio: number }>;
 }
 
-export interface AccountLockState {
-  lockedUntil: number | null;
-  durationLabel: string;
-}
-
 export interface RiskConfig {
   dllEnabled: boolean;
   dllLimit: number;
@@ -66,7 +65,6 @@ export interface RiskConfig {
   intradayLocked: boolean;
   sessionLocked: boolean;
   lockReason: string;
-  accountLocks: Record<number, AccountLockState>;
 }
 
 export interface AppState {

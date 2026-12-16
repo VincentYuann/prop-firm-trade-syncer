@@ -106,9 +106,9 @@ export interface SyncGroup {
   followers: Record<number, { enabled: boolean; ratio: number }>;
 }
 
-export interface AccountLockState {
-  lockedUntil: number | null; // epoch ms, or -1 for end-of-session (17:00 CT)
-  durationLabel: string;
+export interface AccountLockoutStatus {
+  locked: boolean;
+  expirationTime: string | null;
 }
 
 export interface RiskConfig {
@@ -119,7 +119,6 @@ export interface RiskConfig {
   intradayLocked: boolean;
   sessionLocked: boolean;
   lockReason: string;
-  accountLocks: Record<number, AccountLockState>;
 }
 
 interface PersistedUiConfig {
@@ -152,7 +151,6 @@ const DEFAULT_CONFIG: PersistedUiConfig = {
     intradayLocked: false,
     sessionLocked: false,
     lockReason: '',
-    accountLocks: {},
   },
 };
 
@@ -161,15 +159,6 @@ function loadUiConfig(): PersistedUiConfig {
     if (fs.existsSync(UI_CONFIG_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(UI_CONFIG_FILE, 'utf8')) as Partial<PersistedUiConfig>;
       const risk: RiskConfig = { ...DEFAULT_CONFIG.risk, ...(parsed.risk ?? {}) };
-      if (risk.accountLocks) {
-        for (const [idStr, lock] of Object.entries(risk.accountLocks)) {
-          if (lock && lock.lockedUntil === -1) {
-            lock.lockedUntil = getNext1700CtEpochMs();
-          } else if (!lock || typeof lock.lockedUntil !== 'number' || lock.lockedUntil <= Date.now()) {
-            delete risk.accountLocks[Number(idStr)];
-          }
-        }
-      }
       return {
         ...DEFAULT_CONFIG,
         ...parsed,
@@ -205,6 +194,7 @@ const orderVersionsMap = new Map<number, TradovateOrderVersion>();
 const contractsMap = new Map<number, string>();
 const autoLiqMap = new Map<number, TradovateAutoLiq>();
 const riskStatusMap = new Map<number, TradovateRiskStatus>();
+const lockoutStatusMap = new Map<number, AccountLockoutStatus>();
 const eventLogs: Array<{ time: string; message: string }> = [];
 
 let calendarCache: { fetchedAt: number; items: unknown[] } = { fetchedAt: 0, items: [] };
@@ -239,43 +229,63 @@ function reconcileGroupAccounts(accounts: TradovateAccount[]): void {
   saveUiConfig(uiConfig);
 }
 
-function pruneExpiredAccountLocks(notify = false): boolean {
-  const locks = uiConfig.risk.accountLocks;
-  if (!locks) return false;
+function pruneExpiredIntradayLock(notify = false): boolean {
   const now = Date.now();
-  let changed = false;
-  for (const [idStr, lock] of Object.entries(locks)) {
-    if (!lock) {
-      delete locks[Number(idStr)];
-      changed = true;
-      continue;
-    }
-    if (lock.lockedUntil === -1) {
-      lock.lockedUntil = getNext1700CtEpochMs(now);
-      changed = true;
-    } else if (typeof lock.lockedUntil !== 'number' || lock.lockedUntil <= now) {
-      delete locks[Number(idStr)];
-      pushLog(`[risk] Lock expired for account ${idStr}.`);
-      changed = true;
-    }
-  }
-  if (changed) {
+  const riskWithUntil = uiConfig.risk as RiskConfig & { intradayLockedUntil?: number };
+  if (uiConfig.risk.intradayLocked && typeof riskWithUntil.intradayLockedUntil === 'number' && riskWithUntil.intradayLockedUntil <= now) {
+    uiConfig.risk.intradayLocked = false;
+    delete riskWithUntil.intradayLockedUntil;
+    pushLog('[risk] Intraday rule lock expired at 17:00 CT.');
     saveUiConfig(uiConfig);
     if (notify) {
       rebuildSyncers();
       broadcastState();
     }
+    return true;
   }
-  return changed;
+  return false;
 }
 
 function isAccountLocked(accountId: number): boolean {
   if (uiConfig.risk.sessionLocked) return true;
-  pruneExpiredAccountLocks(false);
-  const lock = uiConfig.risk.accountLocks?.[accountId];
-  if (!lock) return false;
-  if (typeof lock.lockedUntil === 'number' && lock.lockedUntil > Date.now()) return true;
-  return false;
+  return Boolean(lockoutStatusMap.get(accountId)?.locked);
+}
+
+async function refreshAccountLockoutStatuses(): Promise<void> {
+  if (!savedToken?.accessToken || !savedToken?.restBaseUrl || accountsMap.size === 0) return;
+  const accountIds = Array.from(accountsMap.keys());
+  try {
+    const res = await fetch(`${savedToken.restBaseUrl}/user/accountlockoutstatus`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${savedToken.accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ accountIds }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      statuses?: Array<{
+        accountId?: number;
+        locked?: boolean;
+        expirationTime?: string | null;
+        lockedUntil?: string | null;
+      }>;
+    };
+    if (!Array.isArray(data.statuses)) return;
+    for (const s of data.statuses) {
+      if (typeof s.accountId === 'number') {
+        lockoutStatusMap.set(s.accountId, {
+          locked: Boolean(s.locked),
+          expirationTime: s.expirationTime ?? s.lockedUntil ?? null,
+        });
+      }
+    }
+    rebuildSyncers();
+    broadcastState();
+  } catch {
+  }
 }
 
 function buildCurrentSnapshot(): SyncSnapshotData {
@@ -330,7 +340,7 @@ function rebuildSyncers(): void {
 }
 
 function buildStatePayload() {
-  pruneExpiredAccountLocks(false);
+  pruneExpiredIntradayLock(false);
   const accounts = Array.from(accountsMap.values());
   const orders = Array.from(ordersMap.values())
     .sort((a, b) => b.id - a.id)
@@ -374,6 +384,7 @@ function buildStatePayload() {
       realizedPnL: cashBalancesMap.get(a.id)?.realizedPnL ?? 0,
       autoLiq: autoLiqMap.get(a.id) ?? null,
       riskStatus: riskStatusMap.get(a.id) ?? null,
+      lockout: lockoutStatusMap.get(a.id) ?? null,
     })),
     positions,
     orders,
@@ -495,6 +506,7 @@ function ingestSnapshot(snapshot: SyncSnapshotData): void {
   reconcileGroupAccounts(Array.from(accountsMap.values()));
   pushLog(`[ws] Synced snapshot: accounts=${accountsMap.size}, positions=${positionsMap.size}, orders=${ordersMap.size}`);
   broadcastState();
+  void refreshAccountLockoutStatuses();
 }
 
 function handleProps(event: TradovatePropsEvent): void {
@@ -886,7 +898,13 @@ const server = http.createServer(async (req, res) => {
         if (typeof body.dllLimit === 'number') uiConfig.risk.dllLimit = body.dllLimit;
         if (typeof body.dptEnabled === 'boolean') uiConfig.risk.dptEnabled = body.dptEnabled;
         if (typeof body.dptTarget === 'number') uiConfig.risk.dptTarget = body.dptTarget;
-        if (typeof body.intradayLocked === 'boolean') uiConfig.risk.intradayLocked = body.intradayLocked;
+        if (typeof body.intradayLocked === 'boolean') {
+          uiConfig.risk.intradayLocked = body.intradayLocked;
+          if (body.intradayLocked) {
+            (uiConfig.risk as RiskConfig & { intradayLockedUntil?: number }).intradayLockedUntil =
+              getNext1700CtEpochMs();
+          }
+        }
         if (typeof body.sessionLocked === 'boolean') uiConfig.risk.sessionLocked = body.sessionLocked;
         if (typeof body.lockReason === 'string') uiConfig.risk.lockReason = body.lockReason.slice(0, 200);
       }
@@ -898,10 +916,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/risk/lock-accounts') {
+      if (!savedToken?.accessToken || !savedToken?.restBaseUrl) {
+        throw new HttpError(400, 'Connect to Tradovate before locking accounts');
+      }
       const body = await readJsonBody<{
-        locks: Array<{ accountId: number; durationMinutes: number | null; label: string }>;
+        locks: Array<{ accountId: number; durationMinutes: number; label: string }>;
       }>(req);
-      if (!Array.isArray(body.locks)) {
+      if (!Array.isArray(body.locks) || body.locks.length === 0) {
         throw new HttpError(400, 'Invalid locks array');
       }
       for (const item of body.locks) {
@@ -909,37 +930,51 @@ const server = http.createServer(async (req, res) => {
           throw new HttpError(400, 'Invalid accountId in locks');
         }
         if (
-          item.durationMinutes !== null &&
-          (typeof item.durationMinutes !== 'number' ||
-            !Number.isFinite(item.durationMinutes) ||
-            item.durationMinutes < 0 ||
-            item.durationMinutes > 10_080)
+          typeof item.durationMinutes !== 'number' ||
+          !Number.isFinite(item.durationMinutes) ||
+          item.durationMinutes < 0 ||
+          item.durationMinutes > 10_080
         ) {
           throw new HttpError(400, 'Invalid durationMinutes in locks');
         }
       }
 
-      if (!uiConfig.risk.accountLocks) uiConfig.risk.accountLocks = {};
       for (const item of body.locks) {
-        if (item.durationMinutes === null) {
-          delete uiConfig.risk.accountLocks[item.accountId];
-          pushLog(`[risk] Unlocked account ${item.accountId}.`);
-        } else if (item.durationMinutes === 0) {
-          const until = getNext1700CtEpochMs();
-          uiConfig.risk.accountLocks[item.accountId] = {
-            lockedUntil: until,
-            durationLabel: String(item.label || 'End of session (17:00 CT)').slice(0, 64),
-          };
-          pushLog(`[risk] Locked account ${item.accountId} (${item.label || 'End of session (17:00 CT)'}).`);
-        } else {
-          uiConfig.risk.accountLocks[item.accountId] = {
-            lockedUntil: Date.now() + item.durationMinutes * 60_000,
-            durationLabel: String(item.label || `${item.durationMinutes}m`).slice(0, 64),
-          };
-          pushLog(`[risk] Locked account ${item.accountId} for ${item.durationMinutes}m.`);
+        const durationMinutes =
+          item.durationMinutes === 0
+            ? Math.max(1, Math.ceil((getNext1700CtEpochMs() - Date.now()) / 60_000))
+            : Math.round(item.durationMinutes);
+
+        const tvRes = await fetch(`${savedToken.restBaseUrl}/user/createaccountlockout`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${savedToken.accessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            accountId: item.accountId,
+            durationMinutes,
+          }),
+        });
+
+        let tvData: { ok?: boolean; errorText?: string } = {};
+        try {
+          tvData = (await tvRes.json()) as typeof tvData;
+        } catch {
         }
+
+        if (!tvRes.ok || tvData.ok === false || tvData.errorText) {
+          throw new HttpError(
+            400,
+            tvData.errorText || `Tradovate rejected lockout for account ${item.accountId} (HTTP ${tvRes.status})`,
+          );
+        }
+
+        pushLog(`[risk] Tradovate locked account ${item.accountId} for ${durationMinutes}m.`);
       }
-      saveUiConfig(uiConfig);
+
+      await refreshAccountLockoutStatuses();
       rebuildSyncers();
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
@@ -969,9 +1004,6 @@ const server = http.createServer(async (req, res) => {
         const { succeeded, failed } = await flattenPositions(openPos);
         pushLog(`[order] Flatten All executed (${succeeded}/${openPos.length} liquidated${failed ? `, ${failed} failed` : ''}).`);
       }
-      for (const f of Object.values(getActiveGroup().followers)) f.enabled = false;
-      saveUiConfig(uiConfig);
-      rebuildSyncers();
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }
@@ -1055,8 +1087,9 @@ wss.on('connection', (ws) => {
 });
 
 setInterval(() => {
-  pruneExpiredAccountLocks(true);
-}, 15_000).unref();
+  pruneExpiredIntradayLock(true);
+  void refreshAccountLockoutStatuses();
+}, 30_000).unref();
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[ui-server] Listening on http://127.0.0.1:${PORT}`);
