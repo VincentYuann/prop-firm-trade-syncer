@@ -8,12 +8,28 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        target: 'http://127.0.0.1:3847',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:3001',
+        target: 'ws://127.0.0.1:3847',
         ws: true,
+        configure: (proxy) => {
+          const isBenignAbort = (err: NodeJS.ErrnoException) =>
+            err?.code === 'ECONNABORTED' || err?.code === 'ECONNRESET';
+          proxy.on('error', (err) => {
+            if (!isBenignAbort(err as NodeJS.ErrnoException)) {
+              console.error('[vite ws proxy]', err);
+            }
+          });
+          proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+            socket.on('error', (err) => {
+              if (!isBenignAbort(err as NodeJS.ErrnoException)) {
+                console.error('[vite ws socket]', err);
+              }
+            });
+          });
+        },
       },
     },
   },

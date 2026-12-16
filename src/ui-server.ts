@@ -23,13 +23,93 @@ const ROOT_DIR = process.cwd();
 const TOKEN_FILE = path.join(ROOT_DIR, '.token.json');
 const SESSION_DIR = path.join(ROOT_DIR, '.session');
 const UI_CONFIG_FILE = path.join(ROOT_DIR, '.ui-config.json');
-const PORT = Number(process.env.PORT ?? 3001);
+const PORT = Number(process.env.PORT ?? 3847);
+
+const MAX_BODY_BYTES = 64 * 1024;
+const RISK_MAX_AMOUNT = 1_000_000;
+const MAX_RATIO = 100;
+
+class HttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidAccountId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isInteger(id) && id > 0;
+}
+
+function getChicagoParts(epochMs: number): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = fmt.formatToParts(new Date(epochMs));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const rawHour = get('hour');
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: get('minute'),
+    second: get('second'),
+  };
+}
+
+function getNext1700CtEpochMs(nowMs = Date.now()): number {
+  for (let dayOffset = 0; dayOffset <= 1; dayOffset++) {
+    const ref = getChicagoParts(nowMs + dayOffset * 24 * 60 * 60_000);
+    // Initial guess: 17:00 CST = 23:00 UTC, then adjust for actual CST/CDT offset
+    const guessUtc = Date.UTC(ref.year, ref.month - 1, ref.day, 23, 0, 0);
+    const atGuess = getChicagoParts(guessUtc);
+    const deltaMs =
+      (17 - atGuess.hour) * 3_600_000 - atGuess.minute * 60_000 - atGuess.second * 1_000;
+    const target = guessUtc + deltaMs;
+    if (target > nowMs) return target;
+  }
+  return nowMs + 24 * 60 * 60_000;
+}
 
 export interface SyncGroup {
   id: string;
   name: string;
   leaderAccountId: number | null;
   followers: Record<number, { enabled: boolean; ratio: number }>;
+}
+
+export interface AccountLockState {
+  lockedUntil: number | null; // epoch ms, or -1 for end-of-session (17:00 CT)
+  durationLabel: string;
 }
 
 export interface RiskConfig {
@@ -40,6 +120,7 @@ export interface RiskConfig {
   intradayLocked: boolean;
   sessionLocked: boolean;
   lockReason: string;
+  accountLocks: Record<number, AccountLockState>;
 }
 
 interface PersistedUiConfig {
@@ -72,6 +153,7 @@ const DEFAULT_CONFIG: PersistedUiConfig = {
     intradayLocked: false,
     sessionLocked: false,
     lockReason: '',
+    accountLocks: {},
   },
 };
 
@@ -79,10 +161,20 @@ function loadUiConfig(): PersistedUiConfig {
   try {
     if (fs.existsSync(UI_CONFIG_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(UI_CONFIG_FILE, 'utf8')) as Partial<PersistedUiConfig>;
+      const risk: RiskConfig = { ...DEFAULT_CONFIG.risk, ...(parsed.risk ?? {}) };
+      if (risk.accountLocks) {
+        for (const [idStr, lock] of Object.entries(risk.accountLocks)) {
+          if (lock && lock.lockedUntil === -1) {
+            lock.lockedUntil = getNext1700CtEpochMs();
+          } else if (!lock || typeof lock.lockedUntil !== 'number' || lock.lockedUntil <= Date.now()) {
+            delete risk.accountLocks[Number(idStr)];
+          }
+        }
+      }
       return {
         ...DEFAULT_CONFIG,
         ...parsed,
-        risk: { ...DEFAULT_CONFIG.risk, ...(parsed.risk ?? {}) },
+        risk,
         groups: parsed.groups?.length ? parsed.groups : DEFAULT_CONFIG.groups,
       };
     }
@@ -103,6 +195,8 @@ let wsClient: TradovateWsClient | null = null;
 let activeSyncers: TradeSyncer[] = [];
 let wsConnected = false;
 let authConnecting = false;
+let replayingSnapshot = false;
+let broadcastTimer: NodeJS.Timeout | null = null;
 let lastError: string | null = null;
 
 // Live state maps from Tradovate user/syncrequest + props
@@ -149,6 +243,58 @@ function reconcileGroupAccounts(accounts: TradovateAccount[]): void {
   saveUiConfig(uiConfig);
 }
 
+function pruneExpiredAccountLocks(notify = false): boolean {
+  const locks = uiConfig.risk.accountLocks;
+  if (!locks) return false;
+  const now = Date.now();
+  let changed = false;
+  for (const [idStr, lock] of Object.entries(locks)) {
+    if (!lock) {
+      delete locks[Number(idStr)];
+      changed = true;
+      continue;
+    }
+    if (lock.lockedUntil === -1) {
+      lock.lockedUntil = getNext1700CtEpochMs(now);
+      changed = true;
+    } else if (typeof lock.lockedUntil !== 'number' || lock.lockedUntil <= now) {
+      delete locks[Number(idStr)];
+      pushLog(`[risk] Lock expired for account ${idStr}.`);
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveUiConfig(uiConfig);
+    if (notify) {
+      rebuildSyncers();
+      broadcastState();
+    }
+  }
+  return changed;
+}
+
+function isAccountLocked(accountId: number): boolean {
+  if (uiConfig.risk.sessionLocked) return true;
+  pruneExpiredAccountLocks(false);
+  const lock = uiConfig.risk.accountLocks?.[accountId];
+  if (!lock) return false;
+  if (typeof lock.lockedUntil === 'number' && lock.lockedUntil > Date.now()) return true;
+  return false;
+}
+
+function buildCurrentSnapshot(): SyncSnapshotData {
+  return {
+    contracts: Array.from(contractsMap.entries()).map(([id, name]) => ({ id, name })),
+    accounts: Array.from(accountsMap.values()),
+    orders: Array.from(ordersMap.values()),
+    orderVersions: Array.from(orderVersionsMap.values()),
+    positions: Array.from(positionsMap.values()),
+    cashBalances: Array.from(cashBalancesMap.values()),
+    userAccountAutoLiqs: Array.from(autoLiqMap.values()),
+    accountRiskStatuses: Array.from(riskStatusMap.values()),
+  };
+}
+
 function rebuildSyncers(): void {
   for (const s of activeSyncers) s.stop();
   activeSyncers = [];
@@ -156,28 +302,39 @@ function rebuildSyncers(): void {
 
   const group = getActiveGroup();
   const leader = group.leaderAccountId ? accountsMap.get(group.leaderAccountId) : undefined;
-  if (!leader) return;
+  if (!leader || isAccountLocked(leader.id)) return;
 
   for (const [followerIdStr, settings] of Object.entries(group.followers)) {
     const followerId = Number(followerIdStr);
-    if (!settings.enabled || followerId === leader.id) continue;
+    if (!settings.enabled || followerId === leader.id || isAccountLocked(followerId)) continue;
     const follower = accountsMap.get(followerId);
     if (!follower) continue;
 
     activeSyncers.push(
       new TradeSyncer(wsClient, {
         masterAccountId: leader.id,
-        masterAccountName: uiConfig.nicknames[leader.id] || leader.name,
+        masterAccountName: leader.name,
         followerAccountId: follower.id,
-        followerAccountName: uiConfig.nicknames[follower.id] || follower.name,
+        followerAccountName: follower.name,
         ratio: settings.ratio,
         dryRun: uiConfig.dryRun,
+        failsafe: uiConfig.failsafe,
       }),
     );
+  }
+
+  if (activeSyncers.length > 0 && wsConnected) {
+    replayingSnapshot = true;
+    try {
+      wsClient.emit('sync', buildCurrentSnapshot());
+    } finally {
+      replayingSnapshot = false;
+    }
   }
 }
 
 function buildStatePayload() {
+  pruneExpiredAccountLocks(false);
   const accounts = Array.from(accountsMap.values());
   const orders = Array.from(ordersMap.values())
     .sort((a, b) => b.id - a.id)
@@ -233,12 +390,83 @@ function buildStatePayload() {
   };
 }
 
-function broadcastState(): void {
+function broadcastStateNow(): void {
+  if (broadcastTimer) {
+    clearTimeout(broadcastTimer);
+    broadcastTimer = null;
+  }
+  if (wss.clients.size === 0) return;
   const payload = JSON.stringify({ type: 'state', data: buildStatePayload() });
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) {
       client.send(payload);
     }
+  }
+}
+
+function broadcastState(): void {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => {
+    broadcastTimer = null;
+    broadcastStateNow();
+  }, 50);
+}
+
+async function flattenPositions(positions: TradovatePosition[]): Promise<{ succeeded: number; failed: number }> {
+  if (!wsClient || !wsConnected || positions.length === 0) {
+    return { succeeded: 0, failed: 0 };
+  }
+  const results = await Promise.allSettled(
+    positions.map((pos) =>
+      wsClient!.request<{ failureReason?: string; failureText?: string }>('order/liquidateposition', {
+        accountId: pos.accountId,
+        contractId: pos.contractId,
+        admin: false,
+      }),
+    ),
+  );
+  let succeeded = 0;
+  let failed = 0;
+  for (const r of results) {
+    if (r.status === 'fulfilled' && !r.value?.failureReason && !r.value?.failureText) {
+      succeeded++;
+    } else {
+      failed++;
+    }
+  }
+  return { succeeded, failed };
+}
+
+async function enforceRiskLimits(): Promise<void> {
+  if (uiConfig.risk.sessionLocked) return;
+  const group = getActiveGroup();
+  const leaderId = group.leaderAccountId ?? Array.from(accountsMap.keys())[0];
+  if (!leaderId) return;
+
+  const cb = cashBalancesMap.get(leaderId);
+  if (!cb || typeof cb.realizedPnL !== 'number') return;
+  const realizedPnL = cb.realizedPnL;
+
+  let lockReason: string | null = null;
+  if (uiConfig.risk.dllEnabled && uiConfig.risk.dllLimit > 0 && realizedPnL <= -uiConfig.risk.dllLimit) {
+    lockReason = `Daily Loss Limit ($${uiConfig.risk.dllLimit}) reached (PnL: $${realizedPnL.toFixed(2)})`;
+  } else if (uiConfig.risk.dptEnabled && uiConfig.risk.dptTarget > 0 && realizedPnL >= uiConfig.risk.dptTarget) {
+    lockReason = `Daily Profit Target ($${uiConfig.risk.dptTarget}) reached (PnL: $${realizedPnL.toFixed(2)})`;
+  }
+  if (!lockReason) return;
+
+  uiConfig.risk.sessionLocked = true;
+  uiConfig.risk.lockReason = lockReason;
+  saveUiConfig(uiConfig);
+  rebuildSyncers();
+  pushLog(`[risk] AUTO-LOCK: ${lockReason}. Flattening open positions...`);
+  broadcastState();
+
+  const openPos = Array.from(positionsMap.values()).filter((p) => p.netPos !== 0);
+  if (openPos.length > 0) {
+    const { succeeded, failed } = await flattenPositions(openPos);
+    pushLog(`[risk] Auto-flatten complete: ${succeeded} succeeded, ${failed} failed.`);
+    broadcastState();
   }
 }
 
@@ -275,16 +503,69 @@ function ingestSnapshot(snapshot: SyncSnapshotData): void {
 
 function handleProps(event: TradovatePropsEvent): void {
   const e = event.entity;
+  const isDeleted = event.eventType === 'Deleted';
+  let checkRisk = false;
+
   if (event.entityType === 'cashBalance' && typeof e.accountId === 'number') {
-    cashBalancesMap.set(e.accountId, e as unknown as TradovateCashBalance);
+    if (isDeleted) {
+      cashBalancesMap.delete(e.accountId);
+    } else {
+      const prev = cashBalancesMap.get(e.accountId);
+      cashBalancesMap.set(e.accountId, { ...prev, ...(e as unknown as TradovateCashBalance) });
+      checkRisk = true;
+    }
   } else if (event.entityType === 'position' && typeof e.id === 'number') {
-    positionsMap.set(e.id, e as unknown as TradovatePosition);
+    if (isDeleted) {
+      positionsMap.delete(e.id);
+    } else {
+      const prev = positionsMap.get(e.id);
+      positionsMap.set(e.id, { ...prev, ...(e as unknown as TradovatePosition) });
+    }
   } else if (event.entityType === 'order' && typeof e.id === 'number') {
-    ordersMap.set(e.id, e as unknown as TradovateOrder);
+    if (isDeleted) {
+      ordersMap.delete(e.id);
+    } else {
+      const prev = ordersMap.get(e.id);
+      ordersMap.set(e.id, { ...prev, ...(e as unknown as TradovateOrder) });
+    }
   } else if (event.entityType === 'orderVersion' && typeof e.orderId === 'number') {
-    orderVersionsMap.set(e.orderId, e as unknown as TradovateOrderVersion);
+    if (isDeleted) {
+      orderVersionsMap.delete(e.orderId);
+    } else {
+      const prev = orderVersionsMap.get(e.orderId);
+      orderVersionsMap.set(e.orderId, { ...prev, ...(e as unknown as TradovateOrderVersion) });
+    }
   } else if (event.entityType === 'accountRiskStatus' && typeof e.accountId === 'number') {
-    riskStatusMap.set(e.accountId, e as unknown as TradovateRiskStatus);
+    if (isDeleted) {
+      riskStatusMap.delete(e.accountId);
+    } else {
+      const prev = riskStatusMap.get(e.accountId);
+      riskStatusMap.set(e.accountId, { ...prev, ...(e as unknown as TradovateRiskStatus) });
+    }
+  } else if (event.entityType === 'userAccountAutoLiq' && typeof e.accountId === 'number') {
+    if (isDeleted) {
+      autoLiqMap.delete(e.accountId);
+    } else {
+      const prev = autoLiqMap.get(e.accountId);
+      autoLiqMap.set(e.accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
+    }
+  } else if (event.entityType === 'contract' && typeof e.id === 'number') {
+    if (isDeleted) {
+      contractsMap.delete(e.id);
+    } else if (typeof e.name === 'string') {
+      contractsMap.set(e.id, e.name);
+    }
+  } else if (event.entityType === 'account' && typeof e.id === 'number') {
+    if (isDeleted) {
+      accountsMap.delete(e.id);
+    } else {
+      const prev = accountsMap.get(e.id);
+      accountsMap.set(e.id, { ...prev, ...(e as unknown as TradovateAccount) });
+    }
+  }
+
+  if (checkRisk) {
+    void enforceRiskLimits();
   }
   broadcastState();
 }
@@ -298,6 +579,7 @@ async function connectSocketWithToken(tokenFile: SavedTokenFile): Promise<void> 
     wsUrl: tokenFile.wsUrl,
     accessToken: tokenFile.accessToken,
     expirationTime: tokenFile.expirationTime,
+    userId: tokenFile.userId,
     onTokenRenewed: (nextToken, nextExpiration) => {
       if (savedToken) {
         savedToken.accessToken = nextToken;
@@ -310,6 +592,7 @@ async function connectSocketWithToken(tokenFile: SavedTokenFile): Promise<void> 
   });
 
   client.on('sync', (snapshot: SyncSnapshotData) => {
+    if (replayingSnapshot) return;
     wsConnected = true;
     lastError = null;
     ingestSnapshot(snapshot);
@@ -413,11 +696,23 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
 
 async function readJsonBody<T = Record<string, unknown>>(req: http.IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      req.destroy();
+      throw new HttpError(413, 'Request body too large');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return (raw ? JSON.parse(raw) : {}) as T;
+  if (!raw) return {} as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -426,10 +721,19 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
-  const pathname = url.pathname;
-
   try {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !isAllowedOrigin(req.headers.origin)) {
+      return sendJson(res, 403, { error: 'Forbidden origin' });
+    }
+
+    let pathname: string;
+    try {
+      const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
+      pathname = url.pathname;
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid request URL' });
+    }
+
     if (req.method === 'GET' && pathname === '/api/state') {
       return sendJson(res, 200, buildStatePayload());
     }
@@ -441,43 +745,64 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/accounts/nickname') {
       const body = await readJsonBody<{ accountId: number; nickname: string }>(req);
-      if (typeof body.accountId === 'number') {
-        uiConfig.nicknames[body.accountId] = String(body.nickname ?? '').trim();
-        saveUiConfig(uiConfig);
-        rebuildSyncers();
-        broadcastState();
+      if (!isValidAccountId(body.accountId)) {
+        throw new HttpError(400, 'Invalid accountId');
       }
+      uiConfig.nicknames[body.accountId] = String(body.nickname ?? '').trim().slice(0, 64);
+      saveUiConfig(uiConfig);
+      rebuildSyncers();
+      broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }
 
     if (req.method === 'POST' && pathname === '/api/groups') {
       const body = await readJsonBody<{ name: string }>(req);
-      const name = String(body.name ?? '').trim();
-      if (name) {
-        const id = `grp_${Date.now()}`;
-        const accounts = Array.from(accountsMap.values());
-        const leaderId = accounts[0]?.id ?? null;
-        const followers: Record<number, { enabled: boolean; ratio: number }> = {};
-        for (const a of accounts) {
-          if (a.id !== leaderId) followers[a.id] = { enabled: true, ratio: 1 };
-        }
-        uiConfig.groups.push({ id, name, leaderAccountId: leaderId, followers });
-        uiConfig.activeGroupId = id;
-        saveUiConfig(uiConfig);
-        rebuildSyncers();
-        broadcastState();
+      const name = String(body.name ?? '').trim().slice(0, 64);
+      if (!name) {
+        throw new HttpError(400, 'Group name is required');
       }
+      const id = `grp_${Date.now()}`;
+      const accounts = Array.from(accountsMap.values());
+      const leaderId = accounts[0]?.id ?? null;
+      const followers: Record<number, { enabled: boolean; ratio: number }> = {};
+      for (const a of accounts) {
+        if (a.id !== leaderId) followers[a.id] = { enabled: true, ratio: 1 };
+      }
+      uiConfig.groups.push({ id, name, leaderAccountId: leaderId, followers });
+      uiConfig.activeGroupId = id;
+      saveUiConfig(uiConfig);
+      rebuildSyncers();
+      broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }
 
     if (req.method === 'POST' && pathname === '/api/groups/select') {
       const body = await readJsonBody<{ groupId: string }>(req);
-      if (uiConfig.groups.some((g) => g.id === body.groupId)) {
-        uiConfig.activeGroupId = body.groupId;
-        saveUiConfig(uiConfig);
-        rebuildSyncers();
-        broadcastState();
+      if (typeof body.groupId !== 'string' || !uiConfig.groups.some((g) => g.id === body.groupId)) {
+        throw new HttpError(400, 'Invalid groupId');
       }
+      uiConfig.activeGroupId = body.groupId;
+      saveUiConfig(uiConfig);
+      rebuildSyncers();
+      broadcastState();
+      return sendJson(res, 200, buildStatePayload());
+    }
+
+    if (req.method === 'POST' && pathname === '/api/groups/delete') {
+      const body = await readJsonBody<{ groupId: string }>(req);
+      if (typeof body.groupId !== 'string' || !uiConfig.groups.some((g) => g.id === body.groupId)) {
+        throw new HttpError(400, 'Invalid groupId');
+      }
+      if (uiConfig.groups.length <= 1) {
+        throw new HttpError(400, 'Cannot delete the last remaining group');
+      }
+      uiConfig.groups = uiConfig.groups.filter((g) => g.id !== body.groupId);
+      if (uiConfig.activeGroupId === body.groupId) {
+        uiConfig.activeGroupId = uiConfig.groups[0].id;
+      }
+      saveUiConfig(uiConfig);
+      rebuildSyncers();
+      broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }
 
@@ -489,6 +814,24 @@ const server = http.createServer(async (req, res) => {
         unfollowAll?: boolean;
         followerUpdate?: { accountId: number; enabled?: boolean; ratio?: number };
       }>(req);
+
+      if (body.leaderAccountId !== undefined && !isValidAccountId(body.leaderAccountId)) {
+        throw new HttpError(400, 'Invalid leaderAccountId');
+      }
+      if (body.followerUpdate !== undefined) {
+        if (!body.followerUpdate || typeof body.followerUpdate !== 'object' || !isValidAccountId(body.followerUpdate.accountId)) {
+          throw new HttpError(400, 'Invalid followerUpdate.accountId');
+        }
+        if (
+          body.followerUpdate.ratio !== undefined &&
+          (typeof body.followerUpdate.ratio !== 'number' ||
+            !Number.isFinite(body.followerUpdate.ratio) ||
+            body.followerUpdate.ratio <= 0 ||
+            body.followerUpdate.ratio > MAX_RATIO)
+        ) {
+          throw new HttpError(400, `Invalid ratio (must be > 0 and <= ${MAX_RATIO})`);
+        }
+      }
 
       if (typeof body.dryRun === 'boolean') uiConfig.dryRun = body.dryRun;
       if (typeof body.failsafe === 'boolean') uiConfig.failsafe = body.failsafe;
@@ -510,7 +853,7 @@ const server = http.createServer(async (req, res) => {
         const cur = group.followers[accountId] ?? { enabled: true, ratio: 1 };
         group.followers[accountId] = {
           enabled: typeof enabled === 'boolean' ? enabled : cur.enabled,
-          ratio: typeof ratio === 'number' && ratio > 0 ? ratio : cur.ratio,
+          ratio: typeof ratio === 'number' ? ratio : cur.ratio,
         };
       }
 
@@ -522,12 +865,35 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/risk') {
       const body = await readJsonBody<Partial<RiskConfig>>(req);
-      if (uiConfig.risk.intradayLocked && body.intradayLocked !== false) {
-        // Only allow tightening or session lockout when intraday settings are locked
+
+      if (
+        body.dllLimit !== undefined &&
+        (typeof body.dllLimit !== 'number' || !Number.isFinite(body.dllLimit) || body.dllLimit < 0 || body.dllLimit > RISK_MAX_AMOUNT)
+      ) {
+        throw new HttpError(400, `Invalid dllLimit (must be 0..${RISK_MAX_AMOUNT})`);
+      }
+      if (
+        body.dptTarget !== undefined &&
+        (typeof body.dptTarget !== 'number' || !Number.isFinite(body.dptTarget) || body.dptTarget < 0 || body.dptTarget > RISK_MAX_AMOUNT)
+      ) {
+        throw new HttpError(400, `Invalid dptTarget (must be 0..${RISK_MAX_AMOUNT})`);
+      }
+
+      if (uiConfig.risk.intradayLocked) {
+        if (body.intradayLocked === false) {
+          throw new HttpError(403, 'Intraday risk rules cannot be unlocked');
+        }
+        // Only allow session lockout updates when intraday settings are locked
         if (typeof body.sessionLocked === 'boolean') uiConfig.risk.sessionLocked = body.sessionLocked;
-        if (typeof body.lockReason === 'string') uiConfig.risk.lockReason = body.lockReason;
+        if (typeof body.lockReason === 'string') uiConfig.risk.lockReason = body.lockReason.slice(0, 200);
       } else {
-        uiConfig.risk = { ...uiConfig.risk, ...body };
+        if (typeof body.dllEnabled === 'boolean') uiConfig.risk.dllEnabled = body.dllEnabled;
+        if (typeof body.dllLimit === 'number') uiConfig.risk.dllLimit = body.dllLimit;
+        if (typeof body.dptEnabled === 'boolean') uiConfig.risk.dptEnabled = body.dptEnabled;
+        if (typeof body.dptTarget === 'number') uiConfig.risk.dptTarget = body.dptTarget;
+        if (typeof body.intradayLocked === 'boolean') uiConfig.risk.intradayLocked = body.intradayLocked;
+        if (typeof body.sessionLocked === 'boolean') uiConfig.risk.sessionLocked = body.sessionLocked;
+        if (typeof body.lockReason === 'string') uiConfig.risk.lockReason = body.lockReason.slice(0, 200);
       }
       saveUiConfig(uiConfig);
       rebuildSyncers();
@@ -536,20 +902,65 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, buildStatePayload());
     }
 
+    if (req.method === 'POST' && pathname === '/api/risk/lock-accounts') {
+      const body = await readJsonBody<{
+        locks: Array<{ accountId: number; durationMinutes: number | null; label: string }>;
+      }>(req);
+      if (!Array.isArray(body.locks)) {
+        throw new HttpError(400, 'Invalid locks array');
+      }
+      for (const item of body.locks) {
+        if (!item || typeof item !== 'object' || !isValidAccountId(item.accountId)) {
+          throw new HttpError(400, 'Invalid accountId in locks');
+        }
+        if (
+          item.durationMinutes !== null &&
+          (typeof item.durationMinutes !== 'number' ||
+            !Number.isFinite(item.durationMinutes) ||
+            item.durationMinutes < 0 ||
+            item.durationMinutes > 10_080)
+        ) {
+          throw new HttpError(400, 'Invalid durationMinutes in locks');
+        }
+      }
+
+      if (!uiConfig.risk.accountLocks) uiConfig.risk.accountLocks = {};
+      for (const item of body.locks) {
+        if (item.durationMinutes === null) {
+          delete uiConfig.risk.accountLocks[item.accountId];
+          pushLog(`[risk] Unlocked account ${item.accountId}.`);
+        } else if (item.durationMinutes === 0) {
+          const until = getNext1700CtEpochMs();
+          uiConfig.risk.accountLocks[item.accountId] = {
+            lockedUntil: until,
+            durationLabel: String(item.label || 'End of session (17:00 CT)').slice(0, 64),
+          };
+          pushLog(`[risk] Locked account ${item.accountId} (${item.label || 'End of session (17:00 CT)'}).`);
+        } else {
+          uiConfig.risk.accountLocks[item.accountId] = {
+            lockedUntil: Date.now() + item.durationMinutes * 60_000,
+            durationLabel: String(item.label || `${item.durationMinutes}m`).slice(0, 64),
+          };
+          pushLog(`[risk] Locked account ${item.accountId} for ${item.durationMinutes}m.`);
+        }
+      }
+      saveUiConfig(uiConfig);
+      rebuildSyncers();
+      broadcastState();
+      return sendJson(res, 200, buildStatePayload());
+    }
+
     if (req.method === 'POST' && pathname === '/api/orders/flatten') {
       const body = await readJsonBody<{ accountId: number }>(req);
+      if (!isValidAccountId(body.accountId)) {
+        throw new HttpError(400, 'Invalid accountId');
+      }
       if (wsClient && wsConnected) {
         const openPos = Array.from(positionsMap.values()).filter(
           (p) => p.accountId === body.accountId && p.netPos !== 0,
         );
-        for (const pos of openPos) {
-          await wsClient.request('order/liquidateposition', {
-            accountId: pos.accountId,
-            contractId: pos.contractId,
-            admin: false,
-          });
-        }
-        pushLog(`[order] Liquidated ${openPos.length} position(s) on account ${body.accountId}.`);
+        const { succeeded, failed } = await flattenPositions(openPos);
+        pushLog(`[order] Liquidated ${succeeded}/${openPos.length} position(s) on account ${body.accountId}${failed ? ` (${failed} failed)` : ''}.`);
       } else {
         pushLog(`[order] Flatten requested for account ${body.accountId} (not connected).`);
       }
@@ -560,14 +971,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/orders/flatten-all') {
       if (wsClient && wsConnected) {
         const openPos = Array.from(positionsMap.values()).filter((p) => p.netPos !== 0);
-        for (const pos of openPos) {
-          await wsClient.request('order/liquidateposition', {
-            accountId: pos.accountId,
-            contractId: pos.contractId,
-            admin: false,
-          });
-        }
-        pushLog(`[order] Flatten All executed (${openPos.length} position(s) liquidated).`);
+        const { succeeded, failed } = await flattenPositions(openPos);
+        pushLog(`[order] Flatten All executed (${succeeded}/${openPos.length} liquidated${failed ? `, ${failed} failed` : ''}).`);
       }
       for (const f of Object.values(getActiveGroup().followers)) f.enabled = false;
       saveUiConfig(uiConfig);
@@ -578,11 +983,26 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/orders/cancel-all') {
       if (wsClient && wsConnected) {
-        const working = Array.from(ordersMap.values()).filter((o) => o.ordStatus === 'Working');
-        for (const o of working) {
-          await wsClient.request('order/cancelorder', { orderId: o.id });
+        const working = Array.from(ordersMap.values()).filter(
+          (o) => o.ordStatus === 'Working' || o.ordStatus === 'Accepted',
+        );
+        const results = await Promise.allSettled(
+          working.map((o) =>
+            wsClient!.request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
+              orderId: o.id,
+            }),
+          ),
+        );
+        let succeeded = 0;
+        let failed = 0;
+        for (const r of results) {
+          if (r.status === 'fulfilled' && !r.value?.failureReason && !r.value?.failureText) {
+            succeeded++;
+          } else {
+            failed++;
+          }
         }
-        pushLog(`[order] Canceled ${working.length} working order(s).`);
+        pushLog(`[order] Canceled ${succeeded}/${working.length} working/accepted order(s)${failed ? ` (${failed} failed)` : ''}.`);
       }
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
@@ -606,26 +1026,46 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: 'Not found' });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    sendJson(res, 500, { error: msg });
+    if (err instanceof HttpError) {
+      return sendJson(res, err.status, { error: err.message });
+    }
+    console.error('[ui-server] Unhandled request error:', err);
+    sendJson(res, 500, { error: 'Internal server error' });
   }
 });
 
 server.on('upgrade', (request, socket, head) => {
-  if (request.url === '/ws') {
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      wss.emit('connection', ws, request);
-    });
-  } else {
+  let pathname: string | null = null;
+  try {
+    pathname = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`).pathname;
+  } catch {
     socket.destroy();
+    return;
   }
+
+  if (pathname !== '/ws' || !isAllowedOrigin(request.headers.origin)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    wss.emit('connection', ws, request);
+  });
 });
 
 wss.on('connection', (ws) => {
+  ws.on('error', () => {
+    // ignore abrupt client socket disconnects
+  });
   ws.send(JSON.stringify({ type: 'state', data: buildStatePayload() }));
 });
 
-server.listen(PORT, () => {
-  console.log(`[ui-server] Listening on http://localhost:${PORT}`);
+setInterval(() => {
+  pruneExpiredAccountLocks(true);
+}, 15_000).unref();
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`[ui-server] Listening on http://127.0.0.1:${PORT}`);
   void initializeSession(false);
 });
