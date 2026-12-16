@@ -1034,6 +1034,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 202, { started: true });
     }
 
+    if (req.method === 'POST' && pathname === '/api/auth/refresh-all') {
+      void (async () => {
+        for (const key of Array.from(clientsByKey.keys())) {
+          await connectRefreshSession(key);
+        }
+      })();
+      return sendJson(res, 202, { started: true });
+    }
+
     if (req.method === 'POST' && pathname === '/api/auth/remove') {
       const body = await readJsonBody<{ connectionKey?: string }>(req);
       if (typeof body.connectionKey !== 'string' || !body.connectionKey) {
@@ -1086,6 +1095,13 @@ const server = http.createServer(async (req, res) => {
 
       saveUiConfig(uiConfig);
       persistClientsToTokenFile();
+      const sessionDir = getSessionDirForKey(body.connectionKey);
+      try {
+        if (fs.existsSync(sessionDir)) {
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+        }
+      } catch {
+      }
       rebuildSyncers();
       pushLog(`[auth] Removed connection ${body.connectionKey}.`);
       broadcastState();

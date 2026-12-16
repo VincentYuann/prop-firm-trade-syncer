@@ -241,6 +241,7 @@ export function App() {
           <ConnectionsView
             state={state}
             onAddConnection={() => postJson('/api/auth/connect', { mode: 'add' })}
+            onRefreshAll={() => postJson('/api/auth/refresh-all')}
             onRefreshConnection={(connectionKey) =>
               postJson('/api/auth/connect', { mode: 'refresh', connectionKey })
             }

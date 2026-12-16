@@ -7,6 +7,7 @@ import { ResizableBottomPane } from './ui/ResizableBottomPane';
 interface ConnectionsViewProps {
   state: AppState;
   onAddConnection: () => Promise<boolean> | void;
+  onRefreshAll: () => Promise<boolean> | void;
   onRefreshConnection: (connectionKey: string) => Promise<boolean> | void;
   onRemoveConnection: (connectionKey: string) => Promise<boolean> | void;
 }
@@ -35,6 +36,7 @@ function formatExpiry(expirationTime: string | null): string {
 export function ConnectionsView({
   state,
   onAddConnection,
+  onRefreshAll,
   onRefreshConnection,
   onRemoveConnection,
 }: ConnectionsViewProps) {
@@ -43,8 +45,8 @@ export function ConnectionsView({
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       <div className="flex-1 min-h-0 overflow-auto p-6">
-        <div className="max-w-5xl flex flex-col gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="w-full flex flex-col gap-5">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <h2 className="font-headline text-[18px] font-semibold">Connections</h2>
               <p className="text-[13px] text-dark-on-muted">
@@ -52,21 +54,37 @@ export function ConnectionsView({
               </p>
             </div>
 
-            <Button
-              variant="primary"
-              size="md"
-              disabled={connection.authConnecting}
-              aria-busy={connection.authConnecting}
-              onClick={() => void onAddConnection()}
-              className="shrink-0"
-            >
-              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                add
-              </span>
-              <span>
-                {connection.authConnecting ? 'Waiting for sign-in...' : '+ Add Connection'}
-              </span>
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              {connections.length > 0 && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={connection.authConnecting}
+                  aria-busy={connection.authConnecting}
+                  onClick={() => void onRefreshAll()}
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    refresh
+                  </span>
+                  <span>Refresh All</span>
+                </Button>
+              )}
+
+              <Button
+                variant="primary"
+                size="md"
+                disabled={connection.authConnecting}
+                aria-busy={connection.authConnecting}
+                onClick={() => void onAddConnection()}
+              >
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  add
+                </span>
+                <span>
+                  {connection.authConnecting ? 'Waiting for sign-in...' : 'Add Connection'}
+                </span>
+              </Button>
+            </div>
           </div>
 
           {connection.lastError && connections.length === 0 && (
@@ -82,29 +100,24 @@ export function ConnectionsView({
           {connections.length === 0 ? (
             <div className="rounded-md bg-dark-surface border border-dark-border px-5 py-8 text-center">
               <p className="text-[13px] text-dark-on-muted">
-                No active Tradovate logins. Click <strong>+ Add Connection</strong> to sign in and load your accounts.
+                No active Tradovate logins. Click <strong>Add Connection</strong> to sign in and load your accounts.
               </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
               {connections.map((conn) => {
                 const connAccounts = accounts.filter((a) => conn.accountIds.includes(a.id));
-                const statusLabel = conn.authConnecting
-                  ? 'Connecting...'
-                  : conn.wsConnected
-                    ? 'Connected'
-                    : 'Disconnected';
 
                 return (
                   <article
                     key={conn.key}
                     className="rounded-md bg-dark-surface border border-dark-border overflow-hidden"
                   >
-                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-dark-border">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-8 h-8 rounded bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2 border-b border-dark-border">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-7 h-7 rounded bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
                           <span
-                            className={`material-symbols-outlined text-[18px] ${
+                            className={`material-symbols-outlined text-[15px] ${
                               conn.wsConnected ? 'text-profit' : 'text-dark-on-muted'
                             }`}
                             aria-hidden="true"
@@ -113,7 +126,7 @@ export function ConnectionsView({
                           </span>
                         </div>
                         <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-1.5">
                             <h3 className="font-mono text-[14px] font-semibold text-dark-on-surface truncate">
                               {conn.username ?? 'Tradovate Session'}
                             </h3>
@@ -121,7 +134,7 @@ export function ConnectionsView({
                               {conn.env}
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
                                 conn.wsConnected
                                   ? 'bg-profit-bg/50 text-on-profit-bg'
                                   : 'bg-dark-surface-high text-dark-on-muted'
@@ -133,42 +146,45 @@ export function ConnectionsView({
                                 }`}
                                 aria-hidden="true"
                               />
-                              {statusLabel}
+                              {conn.wsConnected ? 'Live' : 'Off'}
                             </span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-dark-on-muted font-mono">
-                            <span>Cluster: {getClusterLabel(conn.wsUrl)}</span>
-                            <span className="tabular-nums">Expires: {formatExpiry(conn.expirationTime)}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         <Button
                           variant="secondary"
-                          size="sm"
+                          size="xs"
                           disabled={conn.authConnecting}
                           aria-busy={conn.authConnecting}
                           onClick={() => void onRefreshConnection(conn.key)}
+                          title="Refresh session token"
+                          aria-label="Refresh session"
                         >
-                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
                             refresh
                           </span>
-                          <span>Refresh</span>
                         </Button>
                         <Button
                           variant="ghost"
-                          size="sm"
+                          size="xs"
                           disabled={conn.authConnecting}
                           onClick={() => void onRemoveConnection(conn.key)}
                           className="text-loss hover:text-loss hover:bg-flatten-red/15"
+                          title="Remove connection"
+                          aria-label="Remove connection"
                         >
-                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
                             delete
                           </span>
-                          <span>Remove</span>
                         </Button>
                       </div>
+                    </div>
+
+                    <div className="px-4 py-1.5 bg-dark-bg/50 border-b border-dark-border flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-dark-on-muted">
+                      <span>{getClusterLabel(conn.wsUrl)}</span>
+                      <span className="tabular-nums">Expires {formatExpiry(conn.expirationTime)}</span>
                     </div>
 
                     {conn.lastError && (
@@ -183,19 +199,26 @@ export function ConnectionsView({
                       </div>
                     )}
 
-                    <div className="px-4 py-2.5 bg-dark-bg flex flex-wrap items-center gap-2">
+                    <div className="bg-dark-bg divide-y divide-dark-border/60">
                       {connAccounts.length === 0 ? (
-                        <span className="text-[12px] text-dark-on-muted">No accounts loaded.</span>
+                        <div className="px-4 py-3 text-[12px] text-dark-on-muted">No accounts loaded.</div>
                       ) : (
                         connAccounts.map((acc) => (
                           <div
                             key={acc.id}
-                            className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px]"
+                            className="px-4 py-2 flex items-center justify-between gap-3"
                           >
-                            <span className="font-mono text-dark-on-surface">
-                              {acc.nickname ? `${acc.nickname} (${acc.name})` : acc.name}
-                            </span>
-                            <span className="font-mono text-dark-on-muted tabular-nums">
+                            <div className="flex items-baseline gap-2 min-w-0">
+                              <span className="text-[12px] font-semibold text-dark-on-surface truncate">
+                                {acc.nickname || acc.name}
+                              </span>
+                              {acc.nickname && (
+                                <span className="font-mono text-[11px] text-dark-on-muted truncate">
+                                  {acc.name}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono text-[12px] font-semibold text-dark-on-surface tabular-nums shrink-0">
                               {fmtUsd(acc.cashBalance)}
                             </span>
                           </div>
