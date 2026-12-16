@@ -1,0 +1,492 @@
+import type {
+  OrderAction,
+  OrderType,
+  SyncSnapshotData,
+  TimeInForce,
+  TradovateOrder,
+  TradovateOrderVersion,
+  TradovatePosition,
+  TradovatePropsEvent,
+} from './types.js';
+import type { ITradovateClient } from './ws-client.js';
+
+export interface SyncerConfig {
+  masterAccountId: number;
+  masterAccountName: string;
+  followerAccountId: number;
+  followerAccountName: string;
+  ratio?: number;
+  dryRun?: boolean;
+  failsafeDelayMs?: number;
+}
+
+interface MirroredOrderState {
+  masterOrderId: number;
+  followerOrderId?: number;
+  filledCopiedQty: number;
+  canceled: boolean;
+  lastSent?: {
+    orderQty: number;
+    orderType: OrderType;
+    price?: number;
+    stopPrice?: number;
+    timeInForce: TimeInForce;
+  };
+}
+
+export class TradeSyncer {
+  private readonly ratio: number;
+  private readonly dryRun: boolean;
+  private readonly failsafeDelayMs: number;
+
+  private readonly contractNames = new Map<number, string>();
+  private readonly baselineOrderIds = new Set<number>();
+  private readonly orders = new Map<number, TradovateOrder>();
+  private readonly orderVersions = new Map<number, TradovateOrderVersion>();
+  private readonly execFilledQty = new Map<number, number>();
+  private readonly mirrored = new Map<number, MirroredOrderState>();
+  private readonly orderQueues = new Map<number, Promise<void>>();
+  private readonly eventReceivedAt = new Map<number, number>();
+
+  private readonly masterPositions = new Map<number, number>();
+  private readonly followerPositions = new Map<number, number>();
+  private readonly failsafeTimers = new Map<number, NodeJS.Timeout>();
+
+  constructor(
+    private readonly client: ITradovateClient,
+    private readonly config: SyncerConfig,
+  ) {
+    this.ratio = config.ratio ?? 1;
+    this.dryRun = Boolean(config.dryRun);
+    this.failsafeDelayMs = config.failsafeDelayMs ?? 500;
+
+    this.client.on('sync', (snapshot: SyncSnapshotData) => {
+      this.handleSyncSnapshot(snapshot);
+    });
+    this.client.on('props', (event: TradovatePropsEvent) => {
+      this.handleProps(event);
+    });
+  }
+
+  getMirroredState(masterOrderId: number): MirroredOrderState | undefined {
+    return this.mirrored.get(masterOrderId);
+  }
+
+  stop(): void {
+    for (const timer of this.failsafeTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.failsafeTimers.clear();
+  }
+
+  private handleSyncSnapshot(snapshot: SyncSnapshotData): void {
+    for (const c of snapshot.contracts ?? []) {
+      if (c.id && c.name) this.contractNames.set(c.id, c.name);
+    }
+    for (const ov of snapshot.orderVersions ?? []) {
+      if (ov.orderId) this.orderVersions.set(ov.orderId, ov);
+    }
+    for (const o of snapshot.orders ?? []) {
+      this.orders.set(o.id, o);
+      if (!this.mirrored.has(o.id)) {
+        this.baselineOrderIds.add(o.id);
+      }
+    }
+    for (const p of snapshot.positions ?? []) {
+      if (p.accountId === this.config.masterAccountId) {
+        this.masterPositions.set(p.contractId, p.netPos ?? 0);
+      } else if (p.accountId === this.config.followerAccountId) {
+        this.followerPositions.set(p.contractId, p.netPos ?? 0);
+      }
+    }
+
+    console.log(
+      `[sync] Snapshot loaded (contracts=${this.contractNames.size}, baselineOrders=${this.baselineOrderIds.size}, mode=${this.dryRun ? 'DRY-RUN' : 'LIVE'})`,
+    );
+  }
+
+  private handleProps(event: TradovatePropsEvent): void {
+    if (event.entityType === 'contract') {
+      const id = Number(event.entity.id);
+      const name = typeof event.entity.name === 'string' ? event.entity.name : '';
+      if (id && name) this.contractNames.set(id, name);
+      return;
+    }
+
+    if (event.entityType === 'orderVersion') {
+      const ov = event.entity as unknown as TradovateOrderVersion;
+      if (!ov?.orderId) return;
+      const prev = this.orderVersions.get(ov.orderId);
+      this.orderVersions.set(ov.orderId, { ...prev, ...ov });
+      const existingOrder = this.orders.get(ov.orderId);
+      if (existingOrder && existingOrder.accountId === this.config.masterAccountId) {
+        this.enqueueOrder(ov.orderId);
+      }
+      return;
+    }
+
+    if (event.entityType === 'executionReport') {
+      const exec = event.entity as {
+        orderId?: number;
+        accountId?: number;
+        cumQty?: number;
+        lastQty?: number;
+      };
+      if (!exec?.orderId || exec.accountId !== this.config.masterAccountId) return;
+      const prev = this.execFilledQty.get(exec.orderId) ?? 0;
+      const next =
+        typeof exec.cumQty === 'number'
+          ? Math.max(prev, exec.cumQty)
+          : typeof exec.lastQty === 'number'
+            ? prev + exec.lastQty
+            : prev;
+      this.execFilledQty.set(exec.orderId, next);
+      this.enqueueOrder(exec.orderId);
+      return;
+    }
+
+    if (event.entityType === 'order') {
+      const incoming = event.entity as unknown as TradovateOrder;
+      if (!incoming?.id) return;
+      const prev = this.orders.get(incoming.id);
+      const merged: TradovateOrder = { ...prev, ...incoming };
+      this.orders.set(incoming.id, merged);
+
+      if (merged.accountId === this.config.masterAccountId) {
+        this.enqueueOrder(merged.id);
+      }
+      return;
+    }
+
+    if (event.entityType === 'position') {
+      const pos = event.entity as unknown as TradovatePosition;
+      if (!pos?.contractId) return;
+
+      if (pos.accountId === this.config.followerAccountId) {
+        this.followerPositions.set(pos.contractId, pos.netPos ?? 0);
+        return;
+      }
+
+      if (pos.accountId === this.config.masterAccountId) {
+        const prevNet = this.masterPositions.get(pos.contractId) ?? 0;
+        const nextNet = pos.netPos ?? 0;
+        this.masterPositions.set(pos.contractId, nextNet);
+
+        if (prevNet !== 0 && nextNet === 0) {
+          this.scheduleFlatFailsafe(pos.contractId);
+        } else if (nextNet !== 0) {
+          const existingTimer = this.failsafeTimers.get(pos.contractId);
+          if (existingTimer) {
+            clearTimeout(existingTimer);
+            this.failsafeTimers.delete(pos.contractId);
+          }
+        }
+      }
+    }
+  }
+
+  private enqueueOrder(masterOrderId: number): void {
+    if (!this.eventReceivedAt.has(masterOrderId)) {
+      this.eventReceivedAt.set(masterOrderId, performance.now());
+    }
+    const prev = this.orderQueues.get(masterOrderId) ?? Promise.resolve();
+    const next = prev
+      .then(() => this.processMasterOrder(masterOrderId))
+      .catch((err) => {
+        console.error(
+          `[sync] Error processing master order ${masterOrderId}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+    this.orderQueues.set(masterOrderId, next);
+  }
+
+  private async resolveSymbol(contractId: number): Promise<string | null> {
+    const cached = this.contractNames.get(contractId);
+    if (cached) return cached;
+    const fetched = await this.client.fetchContractSymbol(contractId);
+    if (fetched) {
+      this.contractNames.set(contractId, fetched);
+      return fetched;
+    }
+    return null;
+  }
+
+  private async processMasterOrder(masterOrderId: number): Promise<void> {
+    if (this.baselineOrderIds.has(masterOrderId)) return;
+
+    const order = this.orders.get(masterOrderId);
+    if (!order) return;
+
+    const ver = this.orderVersions.get(masterOrderId);
+    const orderType: OrderType | undefined = order.orderType ?? ver?.orderType;
+    const orderQty = order.orderQty ?? ver?.orderQty;
+    const price = order.price ?? ver?.price;
+    const stopPrice = order.stopPrice ?? ver?.stopPrice;
+    const timeInForce: TimeInForce = order.timeInForce ?? ver?.timeInForce ?? 'Day';
+    const ordStatus = order.ordStatus;
+    const cumQty = Math.max(
+      order.cumQty ?? 0,
+      this.execFilledQty.get(masterOrderId) ?? 0,
+      ordStatus === 'Filled' ? (orderQty ?? 0) : 0,
+    );
+
+    if (!orderType || !order.action || !order.contractId) {
+      return;
+    }
+
+    let state = this.mirrored.get(masterOrderId);
+    if (!state) {
+      state = {
+        masterOrderId,
+        filledCopiedQty: 0,
+        canceled: false,
+      };
+      this.mirrored.set(masterOrderId, state);
+    }
+
+    const symbol = await this.resolveSymbol(order.contractId);
+    if (!symbol) {
+      console.warn(`[sync] Could not resolve symbol for contractId=${order.contractId}`);
+      return;
+    }
+
+    // 1. Market orders (or immediate fills before a working order was mirrored)
+    if (orderType === 'Market' || (!state.followerOrderId && ordStatus === 'Filled' && cumQty > 0)) {
+      const targetFilled = Math.round(cumQty * this.ratio);
+      const delta = targetFilled - state.filledCopiedQty;
+      if (delta <= 0) return;
+
+      await this.placeFollowerOrder(state, {
+        action: order.action,
+        symbol,
+        orderQty: delta,
+        orderType: 'Market',
+        timeInForce: 'Day',
+      });
+      state.filledCopiedQty += delta;
+      return;
+    }
+
+    // 2. Working Limit / Stop / StopLimit orders (including TP/SL brackets)
+    if (ordStatus === 'Working' || ordStatus === 'Accepted') {
+      if (!orderQty || orderQty <= 0) return;
+      const targetQty = Math.max(1, Math.round(orderQty * this.ratio));
+
+      if (!state.followerOrderId) {
+        await this.placeFollowerOrder(state, {
+          action: order.action,
+          symbol,
+          orderQty: targetQty,
+          orderType,
+          price,
+          stopPrice,
+          timeInForce,
+        });
+        return;
+      }
+
+      const prev = state.lastSent;
+      const changed =
+        !prev ||
+        prev.orderQty !== targetQty ||
+        prev.orderType !== orderType ||
+        prev.price !== price ||
+        prev.stopPrice !== stopPrice ||
+        prev.timeInForce !== timeInForce;
+
+      if (changed) {
+        await this.modifyFollowerOrder(state, {
+          orderId: state.followerOrderId,
+          orderQty: targetQty,
+          orderType,
+          price,
+          stopPrice,
+          timeInForce,
+        });
+      }
+      return;
+    }
+
+    // 3. Cancel / Reject / Expire
+    if (
+      (ordStatus === 'Canceled' || ordStatus === 'Expired' || ordStatus === 'Rejected') &&
+      state.followerOrderId &&
+      !state.canceled
+    ) {
+      await this.cancelFollowerOrder(state);
+    }
+  }
+
+  private async placeFollowerOrder(
+    state: MirroredOrderState,
+    params: {
+      action: OrderAction;
+      symbol: string;
+      orderQty: number;
+      orderType: OrderType;
+      price?: number;
+      stopPrice?: number;
+      timeInForce: TimeInForce;
+    },
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      accountSpec: this.config.followerAccountName,
+      accountId: this.config.followerAccountId,
+      action: params.action,
+      symbol: params.symbol,
+      orderQty: params.orderQty,
+      orderType: params.orderType,
+      timeInForce: params.timeInForce,
+      isAutomated: true,
+    };
+    if (params.price !== undefined) payload.price = params.price;
+    if (params.stopPrice !== undefined) payload.stopPrice = params.stopPrice;
+
+    if (this.dryRun) {
+      state.followerOrderId = -state.masterOrderId;
+      state.lastSent = { ...params };
+      console.log(`[dry-run] order/placeorder ->`, JSON.stringify(payload));
+      return;
+    }
+
+    const sendStartedAt = performance.now();
+    const receivedAt = this.eventReceivedAt.get(state.masterOrderId) ?? sendStartedAt;
+    this.eventReceivedAt.delete(state.masterOrderId);
+
+    const res = await this.client.request<{ orderId?: number; failureReason?: string; failureText?: string }>(
+      'order/placeorder',
+      payload,
+    );
+    const doneAt = performance.now();
+    const detectMs = Math.round(sendStartedAt - receivedAt);
+    const wsRttMs = Math.round(doneAt - sendStartedAt);
+    const totalMs = Math.round(doneAt - receivedAt);
+
+    if (res.failureReason || res.failureText) {
+      throw new Error(`order/placeorder rejected: ${res.failureText || res.failureReason}`);
+    }
+    if (res.orderId) {
+      state.followerOrderId = res.orderId;
+    }
+    state.lastSent = { ...params };
+    console.log(
+      `[sync] Placed ${params.action} ${params.orderQty} ${params.symbol} ${params.orderType} on ${this.config.followerAccountName} (masterOrder=${state.masterOrderId} -> followerOrder=${res.orderId ?? 'N/A'}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
+    );
+  }
+
+  private async modifyFollowerOrder(
+    state: MirroredOrderState,
+    params: {
+      orderId: number;
+      orderQty: number;
+      orderType: OrderType;
+      price?: number;
+      stopPrice?: number;
+      timeInForce: TimeInForce;
+    },
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      orderId: params.orderId,
+      orderQty: params.orderQty,
+      orderType: params.orderType,
+      timeInForce: params.timeInForce,
+      isAutomated: true,
+    };
+    if (params.price !== undefined) payload.price = params.price;
+    if (params.stopPrice !== undefined) payload.stopPrice = params.stopPrice;
+
+    if (this.dryRun) {
+      state.lastSent = { ...params };
+      console.log(`[dry-run] order/modifyorder ->`, JSON.stringify(payload));
+      return;
+    }
+
+    const sendStartedAt = performance.now();
+    const receivedAt = this.eventReceivedAt.get(state.masterOrderId) ?? sendStartedAt;
+    this.eventReceivedAt.delete(state.masterOrderId);
+
+    const res = await this.client.request<{ failureReason?: string; failureText?: string }>(
+      'order/modifyorder',
+      payload,
+    );
+    const doneAt = performance.now();
+    const detectMs = Math.round(sendStartedAt - receivedAt);
+    const wsRttMs = Math.round(doneAt - sendStartedAt);
+    const totalMs = Math.round(doneAt - receivedAt);
+
+    if (res.failureReason || res.failureText) {
+      throw new Error(`order/modifyorder rejected: ${res.failureText || res.failureReason}`);
+    }
+    state.lastSent = { ...params };
+    console.log(
+      `[sync] Modified followerOrder=${params.orderId} (qty=${params.orderQty}, price=${params.price ?? '-'}, stop=${params.stopPrice ?? '-'}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
+    );
+  }
+
+  private async cancelFollowerOrder(state: MirroredOrderState): Promise<void> {
+    const payload = {
+      orderId: state.followerOrderId,
+      isAutomated: true,
+    };
+
+    if (this.dryRun) {
+      state.canceled = true;
+      console.log(`[dry-run] order/cancelorder ->`, JSON.stringify(payload));
+      return;
+    }
+
+    const sendStartedAt = performance.now();
+    const receivedAt = this.eventReceivedAt.get(state.masterOrderId) ?? sendStartedAt;
+    this.eventReceivedAt.delete(state.masterOrderId);
+
+    await this.client.request('order/cancelorder', payload);
+    const doneAt = performance.now();
+    const detectMs = Math.round(sendStartedAt - receivedAt);
+    const wsRttMs = Math.round(doneAt - sendStartedAt);
+    const totalMs = Math.round(doneAt - receivedAt);
+
+    state.canceled = true;
+    console.log(
+      `[sync] Canceled followerOrder=${state.followerOrderId} (masterOrder=${state.masterOrderId}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
+    );
+  }
+
+  private scheduleFlatFailsafe(contractId: number): void {
+    const existing = this.failsafeTimers.get(contractId);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(() => {
+      this.failsafeTimers.delete(contractId);
+      const masterNet = this.masterPositions.get(contractId) ?? 0;
+      const followerNet = this.followerPositions.get(contractId) ?? 0;
+      if (masterNet !== 0 || followerNet === 0) return;
+
+      void this.liquidateFollower(contractId, followerNet);
+    }, this.failsafeDelayMs);
+
+    this.failsafeTimers.set(contractId, timer);
+  }
+
+  private async liquidateFollower(contractId: number, followerNet: number): Promise<void> {
+    const symbol = (await this.resolveSymbol(contractId)) ?? String(contractId);
+    const payload = {
+      accountId: this.config.followerAccountId,
+      contractId,
+      admin: false,
+    };
+
+    if (this.dryRun) {
+      console.log(
+        `[dry-run] [failsafe] Master flat on ${symbol} while Follower netPos=${followerNet} -> order/liquidateposition`,
+        JSON.stringify(payload),
+      );
+      return;
+    }
+
+    console.warn(
+      `[failsafe] Master flat on ${symbol} while Follower netPos=${followerNet} — liquidating ${this.config.followerAccountName}!`,
+    );
+    await this.client.request('order/liquidateposition', payload);
+  }
+}

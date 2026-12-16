@@ -38,3 +38,59 @@ export interface SavedTokenFile {
   wsVerified: boolean;
   capturedAt: string;
 }
+
+export type OrderAction = 'Buy' | 'Sell';
+export type OrderType = 'Market' | 'Limit' | 'Stop' | 'StopLimit';
+export type TimeInForce = 'Day' | 'GTC' | 'IOC' | 'FOK';
+
+export interface TradovateOrder {
+  id: number;
+  accountId: number;
+  contractId: number;
+  action: OrderAction;
+  ordStatus: string;
+  orderType?: OrderType;
+  orderQty?: number;
+  cumQty?: number;
+  price?: number;
+  stopPrice?: number;
+  timeInForce?: TimeInForce;
+}
+
+export interface TradovateOrderVersion {
+  id: number;
+  orderId: number;
+  orderQty?: number;
+  orderType?: OrderType;
+  price?: number;
+  stopPrice?: number;
+  timeInForce?: TimeInForce;
+}
+
+export interface TradovatePosition {
+  id: number;
+  accountId: number;
+  contractId: number;
+  netPos: number;
+  netPrice?: number;
+}
+
+export interface TradovateContract {
+  id: number;
+  name: string;
+}
+
+export interface TradovatePropsEvent {
+  entityType: string;
+  eventType: 'Created' | 'Updated' | 'Deleted';
+  entity: Record<string, unknown>;
+}
+
+export interface SyncSnapshotData {
+  accounts?: TradovateAccount[];
+  orders?: TradovateOrder[];
+  orderVersions?: TradovateOrderVersion[];
+  positions?: TradovatePosition[];
+  contracts?: TradovateContract[];
+}
+
