@@ -1,0 +1,21 @@
+{
+  "name": "tradovate-syncer",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "auth": "tsx src/index.ts",
+    "validate": "tsx src/index.ts --validate-only",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright-core": "^1.50.0",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/ws": "^8.18.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}
