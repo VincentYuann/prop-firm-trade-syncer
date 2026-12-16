@@ -4,11 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "auth": "tsx src/index.ts",
-    "validate": "tsx src/index.ts --validate-only",
-    "sync": "tsx src/sync-cli.ts",
-    "sync:dry": "tsx src/sync-cli.ts --dry-run",
-    "ui": "node scripts/dev.mjs",
+    "start": "node scripts/dev.mjs",
     "ui:server": "tsx watch src/ui-server.ts",
     "ui:client": "vite",
     "build": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit && vite build",

@@ -9,14 +9,13 @@ Double-click **`start.bat`** in the project folder. It installs dependencies if 
 
 ### Option 2: 1-line terminal command
 ```powershell
-npm run ui
+npm start
 ```
 Then open `http://localhost:5173`, go to **Connections → Connect Tradovate**, sign in once in the Chrome/Edge window, and switch to **Cockpit**.
 
-## Other Commands
-- `npm run sync:dry` — CLI-only dry-run mode (logs mirrored orders without sending)
-- `npm run sync` — CLI-only live execution mode
+## Dev & Test Commands
 - `npm test` — Run unit tests (`vitest`)
 - `npm run build` — Typecheck and build client bundle
+- `npm run typecheck` — Run TypeScript checks
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for non-obvious syncer, risk, and security rules.
