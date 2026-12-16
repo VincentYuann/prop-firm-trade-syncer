@@ -1,6 +1,8 @@
-# PropSync — Tradovate Trade Syncer
+# Trado Synco — Tradovate Trade Syncer
 
 Local Master → Follower trade copier and risk cockpit for Tradovate accounts (including prop-firm-hosted Tradovate logins) using browser-captured session tokens and WebSockets.
+
+![Trado Synco Cockpit](docs/cockpit-demo.png)
 
 ## Quick Start
 
