@@ -622,7 +622,7 @@ export function CockpitView({
           Flatten All Open Positions?
         </h2>
         <p className="mt-2 text-[13px] text-dark-on-muted">
-          This will liquidate all open Tradovate positions across Master and Follower accounts and pause following.
+          This will liquidate all open Tradovate positions across Master and Follower accounts.
         </p>
         <form
           method="dialog"
