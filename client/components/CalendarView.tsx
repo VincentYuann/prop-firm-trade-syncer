@@ -108,10 +108,10 @@ export function CalendarView() {
     return Array.from(groups.entries());
   }, [items, selectedCurrencies, selectedImpacts]);
 
-  const impactStyle = (impact: string) => {
-    if (impact === 'High') return 'bg-flatten-red/20 text-loss border-loss/40';
-    if (impact === 'Medium') return 'bg-master-gold/15 text-master-gold border-master-gold/40';
-    return 'bg-dark-surface-high text-dark-on-muted border-dark-border';
+  const impactFolderColor = (impact: string) => {
+    if (impact === 'High') return 'text-loss';
+    if (impact === 'Medium') return 'text-master-gold';
+    return 'text-dark-on-muted';
   };
 
   return (
@@ -191,8 +191,15 @@ export function CalendarView() {
                     checked={selectedImpacts.has(imp)}
                     onCheckedChange={() => toggleImpact(imp)}
                   />
-                  <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${impactStyle(imp)}`}>
-                    {imp}
+                  <span className="inline-flex items-center gap-1.5 text-[12px] text-dark-on-surface">
+                    <span
+                      className={`material-symbols-outlined text-[16px] ${impactFolderColor(imp)}`}
+                      style={{ fontVariationSettings: "'FILL' 1" }}
+                      aria-hidden="true"
+                    >
+                      folder
+                    </span>
+                    <span>{imp}</span>
                   </span>
                 </label>
               ))}
@@ -286,8 +293,13 @@ export function CalendarView() {
                           </td>
                           <td className="px-4 py-2 font-mono text-[12px] text-dark-on-surface">{item.country}</td>
                           <td className="px-4 py-2">
-                            <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${impactStyle(item.impact)}`}>
-                              {item.impact}
+                            <span
+                              className={`material-symbols-outlined text-[18px] ${impactFolderColor(item.impact)}`}
+                              style={{ fontVariationSettings: "'FILL' 1" }}
+                              title={`${item.impact} impact`}
+                              aria-label={`${item.impact} impact`}
+                            >
+                              folder
                             </span>
                           </td>
                           <td className="px-4 py-2 text-[13px] text-dark-on-surface">{item.title}</td>
