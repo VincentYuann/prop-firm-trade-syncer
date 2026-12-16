@@ -248,12 +248,9 @@ motion:
 
 ## Components
 
-Component implementations live as individual HTML sticker sheet files in
-`components/`. Each file contains the canonical, styled HTML components with
-`<!-- COMPONENT: name -->` comment markers. Read each file before use.
+Shared React UI primitives live in `client/components/ui/` and formatting utilities in `client/utils/`:
 
-- **Badge** → `@components/badge.html` — `badge-numeric`, `badge-dot`
-- **Button** → `@components/button.html` — `button-primary`, `button-icon`, `button-with-icon`
-- **Card** → `@components/card.html` — `card-elevated`, `card-action`, `card-interactive`, `card-interactive-2`
-- **Table** → `@components/table.html` — `table-standard`, `table-interactive`, `table-selectable`
-- **Toggle** → `@components/toggle.html` — `toggle-standard`, `toggle-label`, `toggle-description`
+- **`Button`** (`client/components/ui/Button.tsx`) — variants `primary | secondary | danger | ghost`, sizes `xs | sm | md`, built-in disabled/focus states.
+- **`AlertBanner`** (`client/components/ui/AlertBanner.tsx`) — accessible `role="alert"` error banner with optional recovery action button.
+- **`ResizableBottomPane`** (`client/components/ui/ResizableBottomPane.tsx`) — bottom-docked split pane with `role="separator"` pointer-drag resizing and `Minimize / Expand` toggle (used by Cockpit Execution Feed and Connections Sync Log).
+- **`fmtUsd`** (`client/utils/format.ts`) — tabular-friendly USD currency formatting with `showPlus` and `mask` options.
