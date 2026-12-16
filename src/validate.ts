@@ -93,7 +93,6 @@ function testWebSocketSmoke(
       try {
         ws.close();
       } catch {
-        // ignore
       }
       if (err) reject(err);
       else resolve(result!);
@@ -162,12 +161,6 @@ function testWebSocketSmoke(
   });
 }
 
-/**
- * Validates a Tradovate accessToken via:
- * 1) GET /v1/account/list
- * 2) GET /v1/auth/renewaccesstoken
- * 3) WebSocket authorize + user/syncrequest smoke check
- */
 export async function validateTradovateToken(
   env: TradovateEnv,
   rawToken: string,

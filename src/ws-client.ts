@@ -163,7 +163,6 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
             closeCode = typeof parsed[0] === 'number' ? parsed[0] : undefined;
             closeReason = typeof parsed[1] === 'string' ? parsed[1] : '';
           } catch {
-            // ignore malformed close frame
           }
           failInitial(
             new Error(
@@ -181,7 +180,6 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
             try {
               ws.close();
             } catch {
-              // ignore
             }
           }
           return;
@@ -251,7 +249,6 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
     try {
       this.ws?.close();
     } catch {
-      // ignore
     }
     this.emit('authExpired');
   }
@@ -315,7 +312,6 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
     if (this.options.expirationTime) {
       const expMs = Date.parse(this.options.expirationTime);
       if (Number.isFinite(expMs)) {
-        // Renew 10 minutes before expiry (or in 5s if already within 10 minutes)
         msUntilRenew = Math.max(5_000, expMs - Date.now() - 10 * 60 * 1000);
       }
     }

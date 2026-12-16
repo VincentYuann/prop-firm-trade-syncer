@@ -261,7 +261,6 @@ export class TradeSyncer {
       return;
     }
 
-    // 1. Market orders (or immediate fills before a working order was mirrored)
     if (orderType === 'Market' || (!state.followerOrderId && ordStatus === 'Filled' && cumQty > 0)) {
       const targetFilled = Math.round(cumQty * this.ratio);
       const rawDelta = targetFilled - state.filledCopiedQty;
@@ -290,7 +289,6 @@ export class TradeSyncer {
       return;
     }
 
-    // 2. Working Limit / Stop / StopLimit orders (including TP/SL brackets)
     if (ordStatus === 'Working' || ordStatus === 'Accepted') {
       if (!orderQty || orderQty <= 0) return;
       const targetQty = Math.max(1, Math.round(orderQty * this.ratio));
@@ -338,7 +336,6 @@ export class TradeSyncer {
       return;
     }
 
-    // 3. Cancel / Reject / Expire
     if (
       (ordStatus === 'Canceled' || ordStatus === 'Expired' || ordStatus === 'Rejected') &&
       state.followerOrderId &&
@@ -353,14 +350,12 @@ export class TradeSyncer {
     const prevMasterPos = this.masterPrevPositions.get(contractId) ?? 0;
     const followerPos = this.followerPositions.get(contractId) ?? 0;
 
-    // Master just closed to flat before this order event arrived
     if (masterPos === 0 && prevMasterPos !== 0 && followerPos === 0) {
       const wasClosing =
         (prevMasterPos > 0 && action === 'Sell') || (prevMasterPos < 0 && action === 'Buy');
       if (wasClosing) return 0;
     }
 
-    // Master is currently reducing/closing an open position
     const isReducing = (masterPos > 0 && action === 'Sell') || (masterPos < 0 && action === 'Buy');
     if (!isReducing) return delta;
 
