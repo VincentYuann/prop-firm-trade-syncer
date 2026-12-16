@@ -41,26 +41,17 @@ export function Sidebar({
     >
       <div className="flex flex-col">
         <div className="h-12 px-4 flex items-center justify-between gap-2 border-b border-dark-border">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded bg-brand-blue text-on-brand-blue flex items-center justify-center">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M7 7h11l-3-3" />
-                <path d="M17 17H6l3 3" />
-                <circle cx="6.5" cy="7" r="1.5" fill="currentColor" stroke="none" />
-                <circle cx="17.5" cy="17" r="1.5" fill="currentColor" stroke="none" />
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-md bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M6 5v14M6 9h2.5v6H6" stroke="#2563EB" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M18 5v14M18 15h-2.5V9H18" stroke="#4ADE80" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M10.5 12h3" stroke="#F4F4F5" strokeWidth="1.75" strokeLinecap="round" />
               </svg>
             </div>
-            <span className="font-headline text-[15px] font-semibold text-dark-on-surface">SyncDesk</span>
+            <span className="font-headline text-[15px] font-semibold tracking-tight text-dark-on-surface">
+              TradoSync
+            </span>
           </div>
           {onCloseMobile && (
             <button
