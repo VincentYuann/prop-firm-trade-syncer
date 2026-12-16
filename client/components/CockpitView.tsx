@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import type { AppState } from '../types';
+import { fmtUsd as formatUsd } from '../utils/format';
+import { ResizableBottomPane } from './ui/ResizableBottomPane';
 
 interface CockpitViewProps {
   state: AppState;
@@ -43,32 +45,7 @@ export function CockpitView({
   const [newGroupName, setNewGroupName] = useState('');
   const [busyAction, setBusyAction] = useState<string | number | null>(null);
   const [groupError, setGroupError] = useState<string | null>(null);
-  const [feedHeight, setFeedHeight] = useState<number>(280);
   const [feedCollapsed, setFeedCollapsed] = useState<boolean>(false);
-
-  const startFeedResize = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const startY = e.clientY;
-    const startHeight = feedCollapsed ? 0 : feedHeight;
-
-    const onMove = (moveEvt: PointerEvent) => {
-      const next = startHeight + (startY - moveEvt.clientY);
-      if (next <= 44) {
-        setFeedCollapsed(true);
-      } else {
-        setFeedCollapsed(false);
-        setFeedHeight(Math.min(600, Math.max(120, next)));
-      }
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
 
   const flattenDialogRef = useRef<HTMLDialogElement>(null);
   const leaderDialogRef = useRef<HTMLDialogElement>(null);
@@ -86,14 +63,7 @@ export function CockpitView({
   const activeGroup = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
   const leaderId = activeGroup?.leaderAccountId ?? null;
 
-  const fmtUsd = (val: number, showPlus = false) => {
-    if (privacyMode) return '••••••';
-    const sign = val < 0 ? '-' : showPlus && val > 0 ? '+' : '';
-    return `${sign}$${Math.abs(val).toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  };
+  const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus, mask: privacyMode });
 
   const totalDayPnl = state.accounts.reduce((sum, a) => sum + a.realizedPnL, 0);
   const totalBalance = state.accounts.reduce((sum, a) => sum + a.cashBalance, 0);
@@ -134,7 +104,6 @@ export function CockpitView({
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-      {/* Group Tabs & Portfolio Summary Strip */}
       <div className="px-6 py-2 bg-dark-surface border-b border-dark-border flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <button
@@ -195,7 +164,6 @@ export function CockpitView({
         </div>
       </div>
 
-      {/* Cockpit Action Toolbar */}
       <div className="px-6 py-2 bg-dark-bg border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-[12px] font-semibold text-dark-on-muted">Copier:</span>
@@ -304,7 +272,6 @@ export function CockpitView({
         </div>
       </div>
 
-      {/* Session Lockout Banner */}
       {state.risk.sessionLocked && (
         <div className="px-6 py-2 bg-flatten-red text-on-flatten-red flex items-center justify-between gap-4">
           <span className="text-[12px] font-semibold">
@@ -313,7 +280,6 @@ export function CockpitView({
         </div>
       )}
 
-      {/* Main Cockpit Accounts Table */}
       <div className="flex-1 min-h-0 overflow-auto bg-dark-bg border-b border-dark-border flex flex-col justify-between">
         <table className="w-full text-left border-collapse">
           <thead className="bg-dark-surface border-b border-dark-border">
@@ -534,7 +500,6 @@ export function CockpitView({
           </tbody>
         </table>
 
-        {/* Table Footer */}
         <div className="px-4 py-1.5 bg-dark-surface border-t border-dark-border flex items-center justify-between text-[12px] text-dark-on-muted">
           <span>
             {state.accounts.length} account(s) ({followingCount} following)
@@ -543,24 +508,15 @@ export function CockpitView({
         </div>
       </div>
 
-      {/* Draggable Splitter + Bottom Execution & Fill Feed */}
-      <div
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="Resize execution feed"
-        onPointerDown={startFeedResize}
-        title="Drag up or down to resize or minimize Execution Feed"
-        className="h-2.5 bg-dark-surface border-b border-dark-border hover:bg-brand-blue/30 cursor-row-resize flex items-center justify-center select-none touch-none shrink-0"
-      >
-        <span className="w-12 h-0.5 rounded-full bg-dark-on-muted/40" aria-hidden="true" />
-      </div>
-
-      <section
-        aria-label="Execution Feed"
-        style={feedCollapsed ? undefined : { height: `${feedHeight}px` }}
-        className="flex flex-col bg-dark-bg shrink-0 overflow-hidden"
-      >
-        <div className="px-6 py-2 bg-dark-surface border-b border-dark-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <ResizableBottomPane
+        ariaLabel="Execution Feed"
+        splitterLabel="Resize execution feed"
+        defaultHeight={280}
+        minHeight={120}
+        maxHeight={600}
+        collapsed={feedCollapsed}
+        onCollapsedChange={setFeedCollapsed}
+        headerLeft={
           <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Order status filter">
             {(['All', 'Open', 'Filled', 'Canceled', 'Rejected'] as FeedFilter[]).map((tab) => (
               <button
@@ -582,21 +538,8 @@ export function CockpitView({
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => setFeedCollapsed((c) => !c)}
-            aria-expanded={!feedCollapsed}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-              {feedCollapsed ? 'expand_less' : 'expand_more'}
-            </span>
-            <span>{feedCollapsed ? 'Expand' : 'Minimize'}</span>
-          </button>
-        </div>
-
-        {!feedCollapsed && (
+        }
+      >
         <div className="flex-1 overflow-auto">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 bg-dark-surface border-b border-dark-border z-10">
@@ -668,10 +611,8 @@ export function CockpitView({
             </tbody>
           </table>
         </div>
-        )}
-      </section>
+      </ResizableBottomPane>
 
-      {/* Native <dialog> for Flatten All Confirmation */}
       <dialog
         ref={flattenDialogRef}
         aria-labelledby="flatten-modal-title"
@@ -711,7 +652,6 @@ export function CockpitView({
         </form>
       </dialog>
 
-      {/* Native <dialog> for Change Leader */}
       <dialog
         ref={leaderDialogRef}
         aria-labelledby="leader-modal-title"
@@ -750,7 +690,6 @@ export function CockpitView({
         </div>
       </dialog>
 
-      {/* Native <dialog> for Manage Groups */}
       <dialog
         ref={groupDialogRef}
         aria-labelledby="group-modal-title"

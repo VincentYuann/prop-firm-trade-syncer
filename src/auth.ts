@@ -49,7 +49,6 @@ function extractApiOrigin(url: string): string | null {
       return `${parsed.protocol === 'wss:' ? 'https:' : parsed.protocol}//${parsed.host}`;
     }
   } catch {
-    // ignore invalid URL
   }
   return null;
 }
@@ -82,7 +81,6 @@ async function probeAccountOrigins(
         };
       }
     } catch {
-      // ignore transient network errors during probe
     }
   }
   return null;
@@ -103,7 +101,6 @@ async function launchBrowserContext(sessionDir: string): Promise<BrowserContext>
         channel,
       });
     } catch {
-      // Try next browser channel
     }
   }
 
@@ -112,10 +109,6 @@ async function launchBrowserContext(sessionDir: string): Promise<BrowserContext>
   );
 }
 
-/**
- * Opens a visible Chrome/Edge window to https://trader.tradovate.com so the user
- * can sign in normally, then captures the Bearer accessToken from network/WS traffic.
- */
 export async function captureTokenWithPlaywright(options: {
   sessionDir: string;
   fresh?: boolean;
@@ -136,7 +129,6 @@ export async function captureTokenWithPlaywright(options: {
     try {
       await context.close();
     } catch {
-      // ignore if already closed
     }
   };
 
@@ -247,7 +239,6 @@ export async function captureTokenWithPlaywright(options: {
             );
           }
         } catch {
-          // ignore non-JSON or closed response bodies
         }
       });
 
@@ -312,7 +303,6 @@ export async function captureTokenWithPlaywright(options: {
             }
           }
         } catch {
-          // ignore during navigation
         }
       }, 1000);
 
@@ -349,7 +339,6 @@ export async function captureTokenWithPlaywright(options: {
                     const parsed = JSON.parse(v) as { accessToken?: string };
                     if (parsed?.accessToken) tokens.push(parsed.accessToken);
                   } catch {
-                    // ignore
                   }
                 }
               }
@@ -360,7 +349,6 @@ export async function captureTokenWithPlaywright(options: {
             void considerToken(null, null, t, 'browser storage');
           }
         } catch {
-          // page may be navigating or closed
         }
       }, 2000);
 

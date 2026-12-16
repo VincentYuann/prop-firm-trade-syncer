@@ -32,7 +32,6 @@ export function Sidebar({
       className="w-[196px] shrink-0 bg-dark-sidebar border-r border-dark-border h-full flex flex-col justify-between"
     >
       <div className="flex flex-col">
-        {/* Brand Header */}
         <div className="h-12 px-4 flex items-center justify-between gap-2 border-b border-dark-border">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded bg-brand-blue text-on-brand-blue flex items-center justify-center">
@@ -52,7 +51,6 @@ export function Sidebar({
           )}
         </div>
 
-        {/* Primary Nav */}
         <nav aria-label="Main navigation" className="p-2 flex flex-col gap-1">
           <button
             type="button"
@@ -119,7 +117,6 @@ export function Sidebar({
         </nav>
       </div>
 
-      {/* Bottom Connection Status */}
       <div className="p-4 border-t border-dark-border flex items-center justify-between">
         <span
           className={`inline-flex items-center gap-1.5 font-mono text-[12px] ${

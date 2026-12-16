@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AccountView, AppState, RiskConfig } from '../types';
+import { fmtUsd as formatUsd } from '../utils/format';
 
 interface LockRequestItem {
   accountId: number;
@@ -41,13 +42,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
   const dllPct = risk.dllEnabled ? Math.min(100, Math.max(0, (-leaderPnl / risk.dllLimit) * 100)) : 0;
   const dptPct = risk.dptEnabled ? Math.min(100, Math.max(0, (leaderPnl / risk.dptTarget) * 100)) : 0;
 
-  const fmtUsd = (val: number, showPlus = false) => {
-    const sign = val < 0 ? '-' : showPlus && val > 0 ? '+' : '';
-    return `${sign}$${Math.abs(val).toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  };
+  const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus });
 
   const getAccountLockStatus = (accountId: number) => {
     if (risk.sessionLocked) {
@@ -139,7 +134,6 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
         )}
       </div>
 
-      {/* Per-Account Lockout Table (Tradovate-style) */}
       <section className="rounded-md bg-dark-surface border border-dark-border overflow-hidden">
         <div className="px-4 py-3 border-b border-dark-border flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -273,7 +267,6 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
         </div>
       </section>
 
-      {/* Automatic Lockout Rules */}
       <section className="rounded-md bg-dark-surface border border-dark-border p-4 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -289,7 +282,6 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
           )}
         </div>
 
-        {/* Live Headroom Bars */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="p-3 rounded bg-dark-bg border border-dark-border flex flex-col gap-1.5">
             <div className="flex justify-between text-[12px]">
@@ -325,7 +317,6 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
           </div>
         </div>
 
-        {/* Rule Inputs */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarItem } from '../types';
+import { AlertBanner } from './ui/AlertBanner';
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'NZD', 'CNY'] as const;
 const IMPACTS = ['High', 'Medium', 'Low'] as const;
@@ -138,9 +139,7 @@ export function CalendarView() {
           </p>
         </div>
 
-        {/* Multi-Select Checkbox Dropdowns */}
         <div ref={menuContainerRef} className="flex flex-wrap items-center gap-2">
-          {/* Currency Dropdown */}
           <div className="relative">
             <button
               type="button"
@@ -185,7 +184,6 @@ export function CalendarView() {
             )}
           </div>
 
-          {/* Impact Dropdown */}
           <div className="relative">
             <button
               type="button"
@@ -235,19 +233,9 @@ export function CalendarView() {
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="p-3.5 rounded-md bg-flatten-red/15 border border-loss/40 flex flex-wrap items-center justify-between gap-3"
-        >
-          <span className="text-[13px] text-loss">{error}</span>
-          <button
-            type="button"
-            onClick={() => void loadCalendar()}
-            className="px-3 py-1 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
-          >
-            Retry
-          </button>
-        </div>
+        <AlertBanner actionLabel="Retry" onAction={() => void loadCalendar()}>
+          {error}
+        </AlertBanner>
       )}
 
       {loading ? (

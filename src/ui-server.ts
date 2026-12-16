@@ -89,8 +89,7 @@ function getChicagoParts(epochMs: number): {
 function getNext1700CtEpochMs(nowMs = Date.now()): number {
   for (let dayOffset = 0; dayOffset <= 1; dayOffset++) {
     const ref = getChicagoParts(nowMs + dayOffset * 24 * 60 * 60_000);
-    // Initial guess: 17:00 CST = 23:00 UTC, then adjust for actual CST/CDT offset
-    const guessUtc = Date.UTC(ref.year, ref.month - 1, ref.day, 23, 0, 0);
+    const guessUtc = Date.UTC(ref.year, ref.month - 1, dayOffset ? ref.day : ref.day, 23, 0, 0);
     const atGuess = getChicagoParts(guessUtc);
     const deltaMs =
       (17 - atGuess.hour) * 3_600_000 - atGuess.minute * 60_000 - atGuess.second * 1_000;
@@ -179,7 +178,6 @@ function loadUiConfig(): PersistedUiConfig {
       };
     }
   } catch {
-    // ignore corrupt config
   }
   return structuredClone(DEFAULT_CONFIG);
 }
@@ -199,7 +197,6 @@ let replayingSnapshot = false;
 let broadcastTimer: NodeJS.Timeout | null = null;
 let lastError: string | null = null;
 
-// Live state maps from Tradovate user/syncrequest + props
 const accountsMap = new Map<number, TradovateAccount>();
 const cashBalancesMap = new Map<number, TradovateCashBalance>();
 const positionsMap = new Map<number, TradovatePosition>();
@@ -210,7 +207,6 @@ const autoLiqMap = new Map<number, TradovateAutoLiq>();
 const riskStatusMap = new Map<number, TradovateRiskStatus>();
 const eventLogs: Array<{ time: string; message: string }> = [];
 
-// Calendar cache
 let calendarCache: { fetchedAt: number; items: unknown[] } = { fetchedAt: 0, items: [] };
 
 const wss = new WebSocketServer({ noServer: true });
@@ -883,7 +879,6 @@ const server = http.createServer(async (req, res) => {
         if (body.intradayLocked === false) {
           throw new HttpError(403, 'Intraday risk rules cannot be unlocked');
         }
-        // Only allow session lockout updates when intraday settings are locked
         if (typeof body.sessionLocked === 'boolean') uiConfig.risk.sessionLocked = body.sessionLocked;
         if (typeof body.lockReason === 'string') uiConfig.risk.lockReason = body.lockReason.slice(0, 200);
       } else {
@@ -1018,7 +1013,6 @@ const server = http.createServer(async (req, res) => {
             calendarCache = { fetchedAt: now, items };
           }
         } catch {
-          // keep stale cache if offline
         }
       }
       return sendJson(res, 200, { items: calendarCache.items });
@@ -1056,7 +1050,6 @@ server.on('upgrade', (request, socket, head) => {
 
 wss.on('connection', (ws) => {
   ws.on('error', () => {
-    // ignore abrupt client socket disconnects
   });
   ws.send(JSON.stringify({ type: 'state', data: buildStatePayload() }));
 });

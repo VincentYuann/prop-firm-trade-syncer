@@ -71,7 +71,6 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
     try {
       this.ws?.close();
     } catch {
-      // ignore
     }
     this.ws = null;
   }

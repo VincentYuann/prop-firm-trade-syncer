@@ -85,7 +85,6 @@ export function App() {
             setState(msg.data);
           }
         } catch {
-          // ignore malformed frames
         }
       };
       ws.onclose = () => {
@@ -126,7 +125,6 @@ export function App() {
         if (errBody.error) message = errBody.error;
         else if (errBody.message) message = errBody.message;
       } catch {
-        // non-JSON error body
       }
       setApiError(message);
       return false;
