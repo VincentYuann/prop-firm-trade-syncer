@@ -276,6 +276,51 @@ export async function captureTokenWithPlaywright(options: {
         });
       });
 
+      let clickedLogin = false;
+      let clickedSim = false;
+
+      const autoAdvanceTimer = setInterval(async () => {
+        if (settled) {
+          clearInterval(autoAdvanceTimer);
+          return;
+        }
+        try {
+          if (!clickedSim) {
+            const simBtn = page.getByRole('button', { name: /start simulated trading/i }).first();
+            if (await simBtn.isVisible().catch(() => false)) {
+              clickedSim = true;
+              console.log('[auth] Auto-clicking "Start Simulated Trading"...');
+              await simBtn.click().catch(() => {
+                clickedSim = false;
+              });
+              return;
+            }
+          }
+
+          if (!clickedLogin) {
+            const loginBtn = page.getByRole('button', { name: /^(log\s*in|sign\s*in)$/i }).first();
+            if (await loginBtn.isVisible().catch(() => false)) {
+              const autofilled = await page.evaluate(() => {
+                const pwd = document.querySelector('input[type="password"]') as HTMLInputElement | null;
+                const user = document.querySelector(
+                  'input[type="text"], input[type="email"], input[name*="user" i], input[name*="name" i]',
+                ) as HTMLInputElement | null;
+                return Boolean(pwd?.value?.trim() && user?.value?.trim());
+              });
+              if (autofilled) {
+                clickedLogin = true;
+                console.log('[auth] Auto-clicking "Login" (saved credentials detected)...');
+                await loginBtn.click().catch(() => {
+                  clickedLogin = false;
+                });
+              }
+            }
+          }
+        } catch {
+          // ignore during navigation
+        }
+      }, 1000);
+
       const storageTimer = setInterval(async () => {
         if (settled) {
           clearInterval(storageTimer);
@@ -311,7 +356,10 @@ export async function captureTokenWithPlaywright(options: {
         }
       }, 2000);
 
-      page.on('close', () => clearInterval(storageTimer));
+      page.on('close', () => {
+        clearInterval(storageTimer);
+        clearInterval(autoAdvanceTimer);
+      });
     };
 
     context.on('page', attachPageListeners);
