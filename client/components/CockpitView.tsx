@@ -3,17 +3,18 @@ import type { AppState } from '../types';
 
 interface CockpitViewProps {
   state: AppState;
-  onSelectGroup: (groupId: string) => void;
-  onCreateGroup: (name: string) => void;
-  onToggleDryRun: (dryRun: boolean) => void;
-  onChangeLeader: (accountId: number) => void;
-  onToggleFollower: (accountId: number, enabled: boolean) => void;
-  onChangeRatio: (accountId: number, ratio: number) => void;
-  onUnfollowAll: () => void;
-  onCancelAllOrders: () => void;
-  onFlattenAccount: (accountId: number) => void;
-  onFlattenAll: () => void;
-  onSaveNickname: (accountId: number, nickname: string) => void;
+  onSelectGroup: (groupId: string) => Promise<boolean> | void;
+  onCreateGroup: (name: string) => Promise<boolean> | void;
+  onDeleteGroup: (groupId: string) => Promise<boolean> | void;
+  onToggleDryRun: (dryRun: boolean) => Promise<boolean> | void;
+  onChangeLeader: (accountId: number) => Promise<boolean> | void;
+  onToggleFollower: (accountId: number, enabled: boolean) => Promise<boolean> | void;
+  onChangeRatio: (accountId: number, ratio: number) => Promise<boolean> | void;
+  onUnfollowAll: () => Promise<boolean> | void;
+  onCancelAllOrders: () => Promise<boolean> | void;
+  onFlattenAccount: (accountId: number) => Promise<boolean> | void;
+  onFlattenAll: () => Promise<boolean> | void;
+  onSaveNickname: (accountId: number, nickname: string) => Promise<boolean> | void;
   onNavigateConnections: () => void;
 }
 
@@ -23,6 +24,7 @@ export function CockpitView({
   state,
   onSelectGroup,
   onCreateGroup,
+  onDeleteGroup,
   onToggleDryRun,
   onChangeLeader,
   onToggleFollower,
@@ -39,10 +41,47 @@ export function CockpitView({
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [newGroupName, setNewGroupName] = useState('');
+  const [busyAction, setBusyAction] = useState<string | number | null>(null);
+  const [groupError, setGroupError] = useState<string | null>(null);
+  const [feedHeight, setFeedHeight] = useState<number>(280);
+  const [feedCollapsed, setFeedCollapsed] = useState<boolean>(false);
+
+  const startFeedResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = feedCollapsed ? 0 : feedHeight;
+
+    const onMove = (moveEvt: PointerEvent) => {
+      const next = startHeight + (startY - moveEvt.clientY);
+      if (next <= 44) {
+        setFeedCollapsed(true);
+      } else {
+        setFeedCollapsed(false);
+        setFeedHeight(Math.min(600, Math.max(120, next)));
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const flattenDialogRef = useRef<HTMLDialogElement>(null);
   const leaderDialogRef = useRef<HTMLDialogElement>(null);
   const groupDialogRef = useRef<HTMLDialogElement>(null);
+
+  const runAction = async (key: string | number, fn: () => Promise<boolean> | void) => {
+    setBusyAction(key);
+    try {
+      return await fn();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const activeGroup = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
   const leaderId = activeGroup?.leaderAccountId ?? null;
@@ -68,22 +107,33 @@ export function CockpitView({
     state.accounts.map((a) => [a.id, a.nickname ? `${a.nickname} (${a.name})` : a.name]),
   );
 
-  const filteredOrders = state.orders.filter((o) => {
-    if (feedFilter === 'All') return true;
-    if (feedFilter === 'Open') return o.ordStatus === 'Working';
-    return o.ordStatus === feedFilter;
-  });
-
-  const counts = {
+  const counts: Record<FeedFilter, number> = {
     All: state.orders.length,
-    Open: state.orders.filter((o) => o.ordStatus === 'Working').length,
-    Filled: state.orders.filter((o) => o.ordStatus === 'Filled').length,
-    Canceled: state.orders.filter((o) => o.ordStatus === 'Canceled').length,
-    Rejected: state.orders.filter((o) => o.ordStatus === 'Rejected').length,
+    Open: 0,
+    Filled: 0,
+    Canceled: 0,
+    Rejected: 0,
   };
+  const filteredOrders: typeof state.orders = [];
+
+  for (const o of state.orders) {
+    const isOpen = o.ordStatus === 'Working' || o.ordStatus === 'Accepted';
+    if (isOpen) counts.Open += 1;
+    else if (o.ordStatus === 'Filled') counts.Filled += 1;
+    else if (o.ordStatus === 'Canceled') counts.Canceled += 1;
+    else if (o.ordStatus === 'Rejected') counts.Rejected += 1;
+
+    if (
+      feedFilter === 'All' ||
+      (feedFilter === 'Open' && isOpen) ||
+      o.ordStatus === feedFilter
+    ) {
+      filteredOrders.push(o);
+    }
+  }
 
   return (
-    <div className="flex-1 flex flex-col min-w-0">
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       {/* Group Tabs & Portfolio Summary Strip */}
       <div className="px-6 py-2 bg-dark-surface border-b border-dark-border flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
@@ -156,8 +206,9 @@ export function CockpitView({
           >
             <button
               type="button"
+              aria-pressed={!state.dryRun}
               title="Send real mirrored orders to enabled follower accounts"
-              onClick={() => onToggleDryRun(false)}
+              onClick={() => void onToggleDryRun(false)}
               className={`px-2.5 py-0.5 rounded text-[12px] font-semibold transition-colors cursor-pointer ${
                 !state.dryRun
                   ? 'bg-profit-bg text-on-profit-bg'
@@ -168,8 +219,9 @@ export function CockpitView({
             </button>
             <button
               type="button"
+              aria-pressed={state.dryRun}
               title="Test mode: log what would copy without sending orders to followers"
-              onClick={() => onToggleDryRun(true)}
+              onClick={() => void onToggleDryRun(true)}
               className={`px-2.5 py-0.5 rounded text-[12px] font-semibold transition-colors cursor-pointer ${
                 state.dryRun
                   ? 'bg-master-gold/20 text-master-gold'
@@ -213,27 +265,30 @@ export function CockpitView({
           </button>
           <button
             type="button"
-            onClick={onUnfollowAll}
-            disabled={state.accounts.length === 0}
+            onClick={() => void runAction('unfollow-all', onUnfollowAll)}
+            disabled={state.accounts.length === 0 || busyAction === 'unfollow-all'}
+            aria-busy={busyAction === 'unfollow-all'}
             className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
           >
-            Unfollow all
+            {busyAction === 'unfollow-all' ? 'Unfollowing...' : 'Unfollow all'}
           </button>
           <button
             type="button"
-            onClick={onCancelAllOrders}
-            disabled={!state.connection.wsConnected}
+            onClick={() => void runAction('cancel-all', onCancelAllOrders)}
+            disabled={!state.connection.wsConnected || busyAction === 'cancel-all'}
+            aria-busy={busyAction === 'cancel-all'}
             className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
           >
-            Cancel orders
+            {busyAction === 'cancel-all' ? 'Canceling...' : 'Cancel orders'}
           </button>
           <button
             type="button"
             onClick={() => flattenDialogRef.current?.showModal()}
-            disabled={!state.connection.wsConnected}
+            disabled={!state.connection.wsConnected || busyAction === 'flatten-all'}
+            aria-busy={busyAction === 'flatten-all'}
             className="px-3 py-1 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold disabled:opacity-40 cursor-pointer"
           >
-            Flatten All
+            {busyAction === 'flatten-all' ? 'Flattening...' : 'Flatten All'}
           </button>
           <button
             type="button"
@@ -259,7 +314,7 @@ export function CockpitView({
       )}
 
       {/* Main Cockpit Accounts Table */}
-      <div className="overflow-x-auto bg-dark-bg border-b border-dark-border">
+      <div className="flex-1 min-h-0 overflow-auto bg-dark-bg border-b border-dark-border flex flex-col justify-between">
         <table className="w-full text-left border-collapse">
           <thead className="bg-dark-surface border-b border-dark-border">
             <tr>
@@ -286,7 +341,8 @@ export function CockpitView({
               state.accounts.map((acc) => {
                 const isLeader = acc.id === leaderId;
                 const followerCfg = activeGroup?.followers[acc.id] ?? { enabled: false, ratio: 1 };
-                const pos = state.positions.find((p) => p.accountId === acc.id && p.netPos !== 0);
+                const openPositions = state.positions.filter((p) => p.accountId === acc.id && p.netPos !== 0);
+                const isAccountBusy = busyAction === acc.id;
 
                 return (
                   <tr
@@ -330,22 +386,37 @@ export function CockpitView({
                     <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface">
                       {editingAccountId === acc.id ? (
                         <form
-                          className="inline-flex items-center gap-1"
+                          className="inline-flex items-center gap-1.5"
                           onSubmit={(e) => {
                             e.preventDefault();
-                            onSaveNickname(acc.id, nicknameDraft);
+                            void onSaveNickname(acc.id, nicknameDraft);
                             setEditingAccountId(null);
                           }}
                         >
                           <input
                             type="text"
+                            aria-label={`Nickname for ${acc.name}`}
                             value={nicknameDraft}
                             onChange={(e) => setNicknameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                setEditingAccountId(null);
+                              }
+                            }}
                             placeholder={acc.name}
                             autoFocus
                             className="w-32 px-1.5 py-0.5 rounded bg-dark-bg border border-brand-blue text-[12px] text-dark-on-surface"
                           />
-                          <button type="submit" className="text-[11px] text-profit cursor-pointer">Save</button>
+                          <button type="submit" className="text-[11px] font-semibold text-profit cursor-pointer">
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingAccountId(null)}
+                            className="text-[11px] text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
+                          >
+                            Cancel
+                          </button>
                         </form>
                       ) : (
                         <button
@@ -365,36 +436,66 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface">
-                      {pos ? pos.contractName : '-'}
+                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface align-top">
+                      {openPositions.length === 0 ? (
+                        '-'
+                      ) : (
+                        <div className="flex flex-col gap-0.5">
+                          {openPositions.map((p) => (
+                            <span key={p.id}>{p.contractName}</span>
+                          ))}
+                        </div>
+                      )}
                     </td>
 
-                    <td
-                      className={`px-3 py-2 font-mono text-[12px] ${
-                        pos ? (pos.netPos > 0 ? 'text-profit' : 'text-loss') : 'text-dark-on-muted'
-                      }`}
-                    >
-                      {pos ? (pos.netPos > 0 ? 'Long' : 'Short') : '-'}
+                    <td className="px-3 py-2 font-mono text-[12px] align-top">
+                      {openPositions.length === 0 ? (
+                        <span className="text-dark-on-muted">-</span>
+                      ) : (
+                        <div className="flex flex-col gap-0.5">
+                          {openPositions.map((p) => (
+                            <span key={p.id} className={p.netPos > 0 ? 'text-profit' : 'text-loss'}>
+                              {p.netPos > 0 ? 'Long' : 'Short'}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums">
+                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums align-top">
                       {fmtUsd(acc.cashBalance)}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-muted text-right tabular-nums">
-                      {pos?.netPrice ? pos.netPrice.toFixed(2) : '-'}
+                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-muted text-right tabular-nums align-top">
+                      {openPositions.length === 0 ? (
+                        '-'
+                      ) : (
+                        <div className="flex flex-col gap-0.5">
+                          {openPositions.map((p) => (
+                            <span key={p.id}>{p.netPrice ? p.netPrice.toFixed(2) : '-'}</span>
+                          ))}
+                        </div>
+                      )}
                     </td>
 
                     <td
-                      className={`px-3 py-2 font-mono text-[12px] text-right tabular-nums ${
+                      className={`px-3 py-2 font-mono text-[12px] text-right tabular-nums align-top ${
                         acc.realizedPnL >= 0 ? 'text-profit' : 'text-loss'
                       }`}
                     >
                       {fmtUsd(acc.realizedPnL, true)}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums">
-                      {pos ? Math.abs(pos.netPos) : '-'}
+                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums align-top">
+                      {openPositions.length === 0 ? (
+                        '-'
+                      ) : (
+                        <div className="flex flex-col gap-0.5">
+                          {openPositions.map((p) => (
+                            <span key={p.id}>{Math.abs(p.netPos)}</span>
+                          ))}
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-3 py-2">
@@ -415,14 +516,15 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-3 py-2 text-right align-top">
                       <button
                         type="button"
-                        disabled={!pos || !state.connection.wsConnected}
-                        onClick={() => onFlattenAccount(acc.id)}
+                        disabled={openPositions.length === 0 || !state.connection.wsConnected || isAccountBusy}
+                        aria-busy={isAccountBusy}
+                        onClick={() => void runAction(acc.id, () => onFlattenAccount(acc.id))}
                         className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
                       >
-                        Flatten
+                        {isAccountBusy ? 'Flattening...' : 'Flatten'}
                       </button>
                     </td>
                   </tr>
@@ -441,15 +543,35 @@ export function CockpitView({
         </div>
       </div>
 
-      {/* Bottom Execution & Fill Feed */}
-      <section aria-label="Execution Feed" className="flex-1 flex flex-col bg-dark-bg">
-        <div className="px-6 py-2 bg-dark-surface border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1">
+      {/* Draggable Splitter + Bottom Execution & Fill Feed */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize execution feed"
+        onPointerDown={startFeedResize}
+        title="Drag up or down to resize or minimize Execution Feed"
+        className="h-2.5 bg-dark-surface border-b border-dark-border hover:bg-brand-blue/30 cursor-row-resize flex items-center justify-center select-none touch-none shrink-0"
+      >
+        <span className="w-12 h-0.5 rounded-full bg-dark-on-muted/40" aria-hidden="true" />
+      </div>
+
+      <section
+        aria-label="Execution Feed"
+        style={feedCollapsed ? undefined : { height: `${feedHeight}px` }}
+        className="flex flex-col bg-dark-bg shrink-0 overflow-hidden"
+      >
+        <div className="px-6 py-2 bg-dark-surface border-b border-dark-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Order status filter">
             {(['All', 'Open', 'Filled', 'Canceled', 'Rejected'] as FeedFilter[]).map((tab) => (
               <button
                 key={tab}
                 type="button"
-                onClick={() => setFeedFilter(tab)}
+                role="tab"
+                aria-selected={feedFilter === tab}
+                onClick={() => {
+                  setFeedFilter(tab);
+                  if (feedCollapsed) setFeedCollapsed(false);
+                }}
                 className={`px-2.5 py-1 rounded text-[12px] font-semibold cursor-pointer ${
                   feedFilter === tab
                     ? 'bg-dark-surface-high border border-dark-border text-dark-on-surface'
@@ -460,12 +582,26 @@ export function CockpitView({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setFeedCollapsed((c) => !c)}
+            aria-expanded={!feedCollapsed}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+              {feedCollapsed ? 'expand_less' : 'expand_more'}
+            </span>
+            <span>{feedCollapsed ? 'Expand' : 'Minimize'}</span>
+          </button>
         </div>
 
-        <div className="overflow-x-auto">
+        {!feedCollapsed && (
+        <div className="flex-1 overflow-auto">
           <table className="w-full text-left border-collapse">
-            <thead className="bg-dark-surface border-b border-dark-border">
+            <thead className="sticky top-0 bg-dark-surface border-b border-dark-border z-10">
               <tr>
+                <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Time</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Order ID</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Account</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Contract</th>
@@ -479,13 +615,22 @@ export function CockpitView({
             <tbody className="divide-y divide-dark-border">
               {filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-6 text-center text-[12px] text-dark-on-muted">
-                    No orders matching "{feedFilter}".
+                  <td colSpan={9} className="px-4 py-6 text-center text-[12px] text-dark-on-muted">
+                    No orders matching &ldquo;{feedFilter}&rdquo;.
                   </td>
                 </tr>
               ) : (
-                filteredOrders.slice(0, 30).map((o) => (
+                filteredOrders.slice(0, 30).map((o) => {
+                  const timeLabel = o.timestamp
+                    ? new Date(o.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })
+                    : '—';
+                  return (
                   <tr key={o.id} className="hover:bg-dark-surface-high">
+                    <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-muted tabular-nums">{timeLabel}</td>
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-muted">{o.id}</td>
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-surface">
                       {accountNameById.get(o.accountId) ?? o.accountId}
@@ -517,11 +662,13 @@ export function CockpitView({
                       </span>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        )}
       </section>
 
       {/* Native <dialog> for Flatten All Confirmation */}
@@ -542,7 +689,7 @@ export function CockpitView({
           onSubmit={(e) => {
             const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
             if (submitter?.value === 'confirm') {
-              onFlattenAll();
+              void runAction('flatten-all', onFlattenAll);
             }
           }}
         >
@@ -610,17 +757,56 @@ export function CockpitView({
         className="m-auto max-w-sm w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
       >
         <h2 id="group-modal-title" className="font-headline text-[16px] font-semibold">
-          Create Sync Group
+          Manage Sync Groups
         </h2>
         <p className="mt-1 text-[12px] text-dark-on-muted">
-          Groups let you save separate Leader / Follower pairings and ratios.
+          Groups save separate Leader / Follower pairings and ratios.
         </p>
+
+        <div className="mt-3 flex flex-col gap-1.5 max-h-44 overflow-y-auto">
+          {state.groups.map((g) => {
+            const isActive = g.id === activeGroup?.id;
+            const isOnlyGroup = state.groups.length <= 1;
+            const isDeleting = busyAction === `delete-group-${g.id}`;
+            return (
+              <div
+                key={g.id}
+                className="px-3 py-1.5 rounded bg-dark-bg border border-dark-border flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[13px] font-semibold truncate">{g.name}</span>
+                  {isActive && (
+                    <span className="px-1.5 py-0.5 rounded bg-brand-blue/20 text-brand-blue text-[10px] font-semibold">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={isOnlyGroup || isDeleting}
+                  title={isOnlyGroup ? 'Cannot delete the last remaining group' : `Delete group ${g.name}`}
+                  onClick={() => void runAction(`delete-group-${g.id}`, () => onDeleteGroup(g.id))}
+                  className="px-2 py-0.5 rounded border border-dark-border hover:border-loss/60 hover:text-loss text-[11px] font-semibold text-dark-on-muted disabled:opacity-35 cursor-pointer"
+                >
+                  {isDeleting ? 'Deleting...' : 'Delete'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
         <form
-          className="mt-3 flex flex-col gap-3"
-          onSubmit={(e) => {
+          className="mt-4 pt-3 border-t border-dark-border flex flex-col gap-3"
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (newGroupName.trim()) {
-              onCreateGroup(newGroupName.trim());
+            const trimmed = newGroupName.trim();
+            if (!trimmed) {
+              setGroupError('Group name is required.');
+              return;
+            }
+            setGroupError(null);
+            const ok = await runAction('create-group', () => onCreateGroup(trimmed));
+            if (ok !== false) {
               setNewGroupName('');
               groupDialogRef.current?.close();
             }
@@ -628,25 +814,39 @@ export function CockpitView({
         >
           <input
             type="text"
+            aria-label="New sync group name"
             value={newGroupName}
-            onChange={(e) => setNewGroupName(e.target.value)}
-            placeholder="e.g. Scalping 2x"
+            onChange={(e) => {
+              setNewGroupName(e.target.value);
+              if (groupError) setGroupError(null);
+            }}
+            placeholder="New group name (e.g. Scalping 2x)"
             autoFocus
             className="px-3 py-1.5 rounded bg-dark-bg border border-dark-border text-[13px] text-dark-on-surface"
           />
+          {groupError && (
+            <p className="text-[12px] text-loss" role="alert">
+              {groupError}
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => groupDialogRef.current?.close()}
+              onClick={() => {
+                setGroupError(null);
+                groupDialogRef.current?.close();
+              }}
               className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-3 py-1.5 rounded bg-brand-blue hover:bg-brand-blue-hover text-on-brand-blue text-[12px] font-semibold cursor-pointer"
+              disabled={busyAction === 'create-group'}
+              aria-busy={busyAction === 'create-group'}
+              className="px-3 py-1.5 rounded bg-brand-blue hover:bg-brand-blue-hover text-on-brand-blue text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
             >
-              Create Group
+              {busyAction === 'create-group' ? 'Creating...' : 'Create Group'}
             </button>
           </div>
         </form>

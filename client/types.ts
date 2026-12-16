@@ -18,6 +18,7 @@ export interface AccountView {
   riskStatus: {
     adminAlert?: boolean;
     liquidateOnly?: boolean;
+    adminAction?: string;
     status?: string;
   } | null;
 }
@@ -42,6 +43,7 @@ export interface OrderView {
   orderQty: number;
   price?: number;
   stopPrice?: number;
+  timestamp?: string;
 }
 
 export interface SyncGroup {
@@ -49,6 +51,11 @@ export interface SyncGroup {
   name: string;
   leaderAccountId: number | null;
   followers: Record<number, { enabled: boolean; ratio: number }>;
+}
+
+export interface AccountLockState {
+  lockedUntil: number | null;
+  durationLabel: string;
 }
 
 export interface RiskConfig {
@@ -59,6 +66,7 @@ export interface RiskConfig {
   intradayLocked: boolean;
   sessionLocked: boolean;
   lockReason: string;
+  accountLocks: Record<number, AccountLockState>;
 }
 
 export interface AppState {
