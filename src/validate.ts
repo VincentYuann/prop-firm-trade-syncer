@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import WebSocket from 'ws';
 import { getRestBaseUrl, getWsUrl, maskToken } from './auth.js';
-import type { TradovateAccount, TradovateEnv } from './types.js';
+import type { SavedTokenFile, TradovateAccount, TradovateEnv } from './types.js';
 
 interface RenewResponse {
   accessToken?: string;
@@ -70,6 +71,7 @@ async function renewToken(restBaseUrl: string, token: string): Promise<RenewResp
 function testWebSocketSmoke(
   wsUrl: string,
   token: string,
+  userId?: number | null,
   timeoutMs = 12_000,
 ): Promise<{ verified: boolean; summary: string }> {
   return new Promise((resolve, reject) => {
@@ -128,7 +130,8 @@ function testWebSocketSmoke(
             return;
           }
           authorized = true;
-          ws.send('user/syncrequest\n2\n\n{}');
+          const syncPayload = typeof userId === 'number' ? JSON.stringify({ users: [userId] }) : '{}';
+          ws.send(`user/syncrequest\n2\n\n${syncPayload}`);
         } else if (frame.i === 2 && authorized) {
           if (frame.s !== 200) {
             finish(new Error(`user/syncrequest failed (status ${frame.s}): ${JSON.stringify(frame.d)}`));
@@ -196,7 +199,7 @@ export async function validateTradovateToken(
   }
 
   console.log(`[validate] Running WebSocket smoke test on ${wsUrl}...`);
-  const ws = await testWebSocketSmoke(wsUrl, activeToken);
+  const ws = await testWebSocketSmoke(wsUrl, activeToken, userId);
   console.log(`[validate] ${ws.summary}`);
 
   return {
@@ -211,4 +214,26 @@ export async function validateTradovateToken(
     wsVerified: ws.verified,
     wsSummary: ws.summary,
   };
+}
+
+export function saveTokenFile(tokenFilePath: string, report: ValidationReport): SavedTokenFile {
+  const output: SavedTokenFile = {
+    env: report.env,
+    restBaseUrl: report.restBaseUrl,
+    wsUrl: report.wsUrl,
+    accessToken: report.accessToken,
+    expirationTime: report.expirationTime,
+    userId: report.userId,
+    username: report.username,
+    accounts: report.accounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      accountType: a.accountType,
+      active: a.active,
+    })),
+    wsVerified: report.wsVerified,
+    capturedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(tokenFilePath, JSON.stringify(output, null, 2), 'utf8');
+  return output;
 }

@@ -10,10 +10,16 @@ interface SentCall {
 
 class MockTradovateClient extends EventEmitter implements ITradovateClient {
   sent: SentCall[] = [];
+  nextResponses = new Map<string, Record<string, unknown>>();
   private nextOrderId = 9000;
 
   async request<T = Record<string, unknown>>(endpoint: string, body: unknown = {}): Promise<T> {
     this.sent.push({ endpoint, body: body as Record<string, unknown> });
+    const custom = this.nextResponses.get(endpoint);
+    if (custom) {
+      this.nextResponses.delete(endpoint);
+      return custom as T;
+    }
     if (endpoint === 'order/placeorder') {
       return { orderId: ++this.nextOrderId } as T;
     }
@@ -230,6 +236,213 @@ describe('TradeSyncer (Design A)', () => {
         },
       },
     ]);
+
+    syncer.stop();
+  });
+
+  it('does not trigger flat-position failsafe when failsafe is false', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, { ...baseConfig, failsafe: false });
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [
+        { id: 1, accountId: 100, contractId: 555, netPos: 2 },
+        { id: 2, accountId: 200, contractId: 555, netPos: 2 },
+      ],
+    });
+
+    client.emit('props', {
+      entityType: 'position',
+      eventType: 'Updated',
+      entity: { id: 1, accountId: 100, contractId: 555, netPos: 0 },
+    });
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(client.sent).toEqual([]);
+
+    syncer.stop();
+  });
+
+  it('does not mark follower order canceled when order/cancelorder returns failureReason', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, baseConfig);
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [],
+    });
+
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 40, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working' },
+    });
+    client.emit('props', {
+      entityType: 'orderVersion',
+      eventType: 'Created',
+      entity: { id: 4001, orderId: 40, orderQty: 1, orderType: 'Limit', price: 21000, timeInForce: 'GTC' },
+    });
+
+    await flush();
+    expect(syncer.getMirroredState(40)?.followerOrderId).toBe(9001);
+
+    client.nextResponses.set('order/cancelorder', {
+      failureReason: 'TooLateToCancel',
+      failureText: 'Order already filled',
+    });
+
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Updated',
+      entity: { id: 40, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Canceled' },
+    });
+
+    await flush();
+    expect(client.sent[1]).toEqual({
+      endpoint: 'order/cancelorder',
+      body: { orderId: 9001, isAutomated: true },
+    });
+    expect(syncer.getMirroredState(40)?.canceled).toBe(false);
+
+    syncer.stop();
+  });
+
+  it('handles failureReason in order/liquidateposition without unhandled rejection', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, baseConfig);
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [
+        { id: 1, accountId: 100, contractId: 555, netPos: 1 },
+        { id: 2, accountId: 200, contractId: 555, netPos: 1 },
+      ],
+    });
+
+    client.nextResponses.set('order/liquidateposition', {
+      failureReason: 'AccountClosed',
+      failureText: 'Account is closed',
+    });
+
+    client.emit('props', {
+      entityType: 'position',
+      eventType: 'Updated',
+      entity: { id: 1, accountId: 100, contractId: 555, netPos: 0 },
+    });
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(client.sent).toEqual([
+      {
+        endpoint: 'order/liquidateposition',
+        body: {
+          accountId: 200,
+          contractId: 555,
+          admin: false,
+        },
+      },
+    ]);
+
+    syncer.stop();
+  });
+
+  it('preserves orderVersion timeInForce on modify instead of forcing Day', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, baseConfig);
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [],
+    });
+
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 50, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working', timeInForce: 'Day' },
+    });
+    client.emit('props', {
+      entityType: 'orderVersion',
+      eventType: 'Created',
+      entity: { id: 5001, orderId: 50, orderQty: 1, orderType: 'Limit', price: 21000, timeInForce: 'GTC' },
+    });
+
+    await flush();
+    expect(client.sent[0].body.timeInForce).toBe('GTC');
+
+    client.emit('props', {
+      entityType: 'orderVersion',
+      eventType: 'Updated',
+      entity: { id: 5001, orderId: 50, orderQty: 1, orderType: 'Limit', price: 21010, timeInForce: 'GTC' },
+    });
+
+    await flush();
+    expect(client.sent[1]).toEqual({
+      endpoint: 'order/modifyorder',
+      body: {
+        orderId: 9001,
+        orderQty: 1,
+        orderType: 'Limit',
+        price: 21010,
+        timeInForce: 'GTC',
+        isAutomated: true,
+      },
+    });
+
+    syncer.stop();
+  });
+
+  it('skips Market exit when Follower is already flat (manually closed first)', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, baseConfig);
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [
+        { id: 1, accountId: 100, contractId: 555, netPos: 1 },
+        { id: 2, accountId: 200, contractId: 555, netPos: 0 },
+      ],
+    });
+
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 60, accountId: 100, contractId: 555, action: 'Sell', ordStatus: 'Filled', orderType: 'Market', orderQty: 1, cumQty: 1 },
+    });
+
+    await flush();
+    expect(client.sent.length).toBe(0);
+
+    syncer.stop();
+  });
+
+  it('clamps Market exit so Follower closes to flat instead of flipping when Follower has fewer contracts', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, baseConfig);
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [
+        { id: 1, accountId: 100, contractId: 555, netPos: 2 },
+        { id: 2, accountId: 200, contractId: 555, netPos: 1 },
+      ],
+    });
+
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 61, accountId: 100, contractId: 555, action: 'Sell', ordStatus: 'Filled', orderType: 'Market', orderQty: 2, cumQty: 2 },
+    });
+
+    await flush();
+    expect(client.sent).toHaveLength(1);
+    expect(client.sent[0].body.orderQty).toBe(1);
+    expect(client.sent[0].body.action).toBe('Sell');
 
     syncer.stop();
   });

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { captureTokenWithPlaywright } from './auth.js';
 import { TradeSyncer } from './syncer.js';
 import type { SavedTokenFile } from './types.js';
-import { validateTradovateToken } from './validate.js';
+import { saveTokenFile, validateTradovateToken } from './validate.js';
 import { TradovateWsClient } from './ws-client.js';
 
 const ROOT_DIR = process.cwd();
@@ -15,28 +15,6 @@ function getArgValue(args: string[], prefix: string): string | undefined {
   return match ? match.slice(prefix.length).trim() : undefined;
 }
 
-function saveTokenFile(report: Awaited<ReturnType<typeof validateTradovateToken>>): SavedTokenFile {
-  const output: SavedTokenFile = {
-    env: report.env,
-    restBaseUrl: report.restBaseUrl,
-    wsUrl: report.wsUrl,
-    accessToken: report.accessToken,
-    expirationTime: report.expirationTime,
-    userId: report.userId,
-    username: report.username,
-    accounts: report.accounts.map((a) => ({
-      id: a.id,
-      name: a.name,
-      accountType: a.accountType,
-      active: a.active,
-    })),
-    wsVerified: report.wsVerified,
-    capturedAt: new Date().toISOString(),
-  };
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify(output, null, 2), 'utf8');
-  return output;
-}
-
 async function ensureVerifiedSession(): Promise<SavedTokenFile> {
   if (fs.existsSync(TOKEN_FILE)) {
     const existing = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf8')) as SavedTokenFile;
@@ -46,7 +24,7 @@ async function ensureVerifiedSession(): Promise<SavedTokenFile> {
         restBaseUrl: existing.restBaseUrl,
         wsUrl: existing.wsUrl,
       });
-      return saveTokenFile(report);
+      return saveTokenFile(TOKEN_FILE, report);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.log(`[pipeline] Saved token invalid or expired (${msg}). Opening browser login...`);
@@ -60,7 +38,7 @@ async function ensureVerifiedSession(): Promise<SavedTokenFile> {
     restBaseUrl: captured.restBaseUrl,
     wsUrl: captured.wsUrl,
   });
-  return saveTokenFile(report);
+  return saveTokenFile(TOKEN_FILE, report);
 }
 
 async function main(): Promise<void> {
@@ -107,6 +85,7 @@ async function main(): Promise<void> {
     wsUrl: saved.wsUrl,
     accessToken: saved.accessToken,
     expirationTime: saved.expirationTime,
+    userId: saved.userId,
     onTokenRenewed: (nextToken, nextExpiration) => {
       saved.accessToken = nextToken;
       saved.expirationTime = nextExpiration;
@@ -134,8 +113,8 @@ async function main(): Promise<void> {
           restBaseUrl: captured.restBaseUrl,
           wsUrl: captured.wsUrl,
         });
-        const fresh = saveTokenFile(report);
-        client.updateToken(fresh.accessToken, fresh.expirationTime);
+        const fresh = saveTokenFile(TOKEN_FILE, report);
+        client.updateToken(fresh.accessToken, fresh.expirationTime, fresh.userId);
         await client.connect();
         console.log('[cli] Re-authenticated and syncer is live again.');
       } catch (err) {

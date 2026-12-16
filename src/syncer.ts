@@ -17,6 +17,7 @@ export interface SyncerConfig {
   followerAccountName: string;
   ratio?: number;
   dryRun?: boolean;
+  failsafe?: boolean;
   failsafeDelayMs?: number;
 }
 
@@ -37,6 +38,7 @@ interface MirroredOrderState {
 export class TradeSyncer {
   private readonly ratio: number;
   private readonly dryRun: boolean;
+  private readonly failsafe: boolean;
   private readonly failsafeDelayMs: number;
 
   private readonly contractNames = new Map<number, string>();
@@ -48,8 +50,17 @@ export class TradeSyncer {
   private readonly orderQueues = new Map<number, Promise<void>>();
 
   private readonly masterPositions = new Map<number, number>();
+  private readonly masterPrevPositions = new Map<number, number>();
   private readonly followerPositions = new Map<number, number>();
   private readonly failsafeTimers = new Map<number, NodeJS.Timeout>();
+
+  private readonly onSync = (snapshot: SyncSnapshotData): void => {
+    this.handleSyncSnapshot(snapshot);
+  };
+
+  private readonly onProps = (event: TradovatePropsEvent): void => {
+    this.handleProps(event);
+  };
 
   constructor(
     private readonly client: ITradovateClient,
@@ -57,14 +68,11 @@ export class TradeSyncer {
   ) {
     this.ratio = config.ratio ?? 1;
     this.dryRun = Boolean(config.dryRun);
+    this.failsafe = config.failsafe ?? true;
     this.failsafeDelayMs = config.failsafeDelayMs ?? 500;
 
-    this.client.on('sync', (snapshot: SyncSnapshotData) => {
-      this.handleSyncSnapshot(snapshot);
-    });
-    this.client.on('props', (event: TradovatePropsEvent) => {
-      this.handleProps(event);
-    });
+    this.client.on('sync', this.onSync);
+    this.client.on('props', this.onProps);
   }
 
   getMirroredState(masterOrderId: number): MirroredOrderState | undefined {
@@ -72,6 +80,8 @@ export class TradeSyncer {
   }
 
   stop(): void {
+    this.client.off('sync', this.onSync);
+    this.client.off('props', this.onProps);
     for (const timer of this.failsafeTimers.values()) {
       clearTimeout(timer);
     }
@@ -169,9 +179,10 @@ export class TradeSyncer {
       if (pos.accountId === this.config.masterAccountId) {
         const prevNet = this.masterPositions.get(pos.contractId) ?? 0;
         const nextNet = pos.netPos ?? 0;
+        this.masterPrevPositions.set(pos.contractId, prevNet);
         this.masterPositions.set(pos.contractId, nextNet);
 
-        if (prevNet !== 0 && nextNet === 0) {
+        if (this.failsafe && prevNet !== 0 && nextNet === 0) {
           this.scheduleFlatFailsafe(pos.contractId);
         } else if (nextNet !== 0) {
           const existingTimer = this.failsafeTimers.get(pos.contractId);
@@ -216,11 +227,13 @@ export class TradeSyncer {
     if (!order) return;
 
     const ver = this.orderVersions.get(masterOrderId);
+    const existingState = this.mirrored.get(masterOrderId);
     const orderType: OrderType | undefined = order.orderType ?? ver?.orderType;
     const orderQty = order.orderQty ?? ver?.orderQty;
     const price = order.price ?? ver?.price;
     const stopPrice = order.stopPrice ?? ver?.stopPrice;
-    const timeInForce: TimeInForce = order.timeInForce ?? ver?.timeInForce ?? 'Day';
+    const timeInForce: TimeInForce =
+      ver?.timeInForce ?? order.timeInForce ?? existingState?.lastSent?.timeInForce ?? 'Day';
     const ordStatus = order.ordStatus;
     const cumQty = Math.max(
       order.cumQty ?? 0,
@@ -251,8 +264,17 @@ export class TradeSyncer {
     // 1. Market orders (or immediate fills before a working order was mirrored)
     if (orderType === 'Market' || (!state.followerOrderId && ordStatus === 'Filled' && cumQty > 0)) {
       const targetFilled = Math.round(cumQty * this.ratio);
-      const delta = targetFilled - state.filledCopiedQty;
-      if (delta <= 0) return;
+      const rawDelta = targetFilled - state.filledCopiedQty;
+      if (rawDelta <= 0) return;
+
+      const delta = this.clampMarketDelta(order.contractId, order.action, rawDelta);
+      state.filledCopiedQty += rawDelta;
+      if (delta <= 0) {
+        console.log(
+          `[sync] Skipped closing ${order.action} ${rawDelta} ${symbol} on ${this.config.followerAccountName} (follower already flat)`,
+        );
+        return;
+      }
 
       await this.placeFollowerOrder(
         state,
@@ -265,7 +287,6 @@ export class TradeSyncer {
         },
         receivedAt,
       );
-      state.filledCopiedQty += delta;
       return;
     }
 
@@ -325,6 +346,35 @@ export class TradeSyncer {
     ) {
       await this.cancelFollowerOrder(state, receivedAt);
     }
+  }
+
+  private clampMarketDelta(contractId: number, action: OrderAction, delta: number): number {
+    const masterPos = this.masterPositions.get(contractId) ?? 0;
+    const prevMasterPos = this.masterPrevPositions.get(contractId) ?? 0;
+    const followerPos = this.followerPositions.get(contractId) ?? 0;
+
+    // Master just closed to flat before this order event arrived
+    if (masterPos === 0 && prevMasterPos !== 0 && followerPos === 0) {
+      const wasClosing =
+        (prevMasterPos > 0 && action === 'Sell') || (prevMasterPos < 0 && action === 'Buy');
+      if (wasClosing) return 0;
+    }
+
+    // Master is currently reducing/closing an open position
+    const isReducing = (masterPos > 0 && action === 'Sell') || (masterPos < 0 && action === 'Buy');
+    if (!isReducing) return delta;
+
+    const closableOnMaster = Math.max(1, Math.round(Math.abs(masterPos) * this.ratio));
+    const closableOnFollower =
+      action === 'Sell' && followerPos > 0
+        ? followerPos
+        : action === 'Buy' && followerPos < 0
+          ? -followerPos
+          : 0;
+
+    const closePart = Math.min(delta, closableOnMaster);
+    const openPart = Math.max(0, delta - closableOnMaster);
+    return Math.min(closePart, closableOnFollower) + openPart;
   }
 
   private async placeFollowerOrder(
@@ -445,12 +495,18 @@ export class TradeSyncer {
 
     const sendStartedAt = performance.now();
 
-    await this.client.request('order/cancelorder', payload);
+    const res = await this.client.request<{ failureReason?: string; failureText?: string }>(
+      'order/cancelorder',
+      payload,
+    );
     const doneAt = performance.now();
     const detectMs = Math.round(sendStartedAt - receivedAt);
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
+    if (res?.failureReason || res?.failureText) {
+      throw new Error(`order/cancelorder rejected: ${res.failureText || res.failureReason}`);
+    }
     state.canceled = true;
     console.log(
       `[sync] Canceled followerOrder=${state.followerOrderId} (masterOrder=${state.masterOrderId}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
@@ -458,6 +514,7 @@ export class TradeSyncer {
   }
 
   private scheduleFlatFailsafe(contractId: number): void {
+    if (!this.failsafe) return;
     const existing = this.failsafeTimers.get(contractId);
     if (existing) clearTimeout(existing);
 
@@ -467,7 +524,12 @@ export class TradeSyncer {
       const followerNet = this.followerPositions.get(contractId) ?? 0;
       if (masterNet !== 0 || followerNet === 0) return;
 
-      void this.liquidateFollower(contractId, followerNet);
+      void this.liquidateFollower(contractId, followerNet).catch((err) => {
+        console.error(
+          `[failsafe] Liquidation error for ${this.config.followerAccountName}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      });
     }, this.failsafeDelayMs);
 
     this.failsafeTimers.set(contractId, timer);
@@ -492,6 +554,12 @@ export class TradeSyncer {
     console.warn(
       `[failsafe] Master flat on ${symbol} while Follower netPos=${followerNet} — liquidating ${this.config.followerAccountName}!`,
     );
-    await this.client.request('order/liquidateposition', payload);
+    const res = await this.client.request<{ failureReason?: string; failureText?: string }>(
+      'order/liquidateposition',
+      payload,
+    );
+    if (res?.failureReason || res?.failureText) {
+      throw new Error(`order/liquidateposition rejected: ${res.failureText || res.failureReason}`);
+    }
   }
 }

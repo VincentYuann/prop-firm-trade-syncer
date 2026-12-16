@@ -30,11 +30,6 @@ function detectEnvFromUrl(url: string): TradovateEnv | null {
   return null;
 }
 
-function isTradovateDomain(url: string): boolean {
-  const lower = url.toLowerCase();
-  return lower.includes('tradovate') || lower.includes('ninjatrader');
-}
-
 function isTradingApiUrl(url: string): boolean {
   const lower = url.toLowerCase();
   return (
@@ -327,6 +322,19 @@ export async function captureTokenWithPlaywright(options: {
           return;
         }
         try {
+          let isAllowedHost = false;
+          try {
+            const host = new URL(page.url()).hostname.toLowerCase();
+            isAllowedHost =
+              host === 'tradovate.com' ||
+              host.endsWith('.tradovate.com') ||
+              host === 'ninjatrader.com' ||
+              host.endsWith('.ninjatrader.com');
+          } catch {
+            isAllowedHost = false;
+          }
+          if (!isAllowedHost) return;
+
           const found = await page.evaluate(() => {
             const tokens: string[] = [];
             for (const store of [window.localStorage, window.sessionStorage]) {

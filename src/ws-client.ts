@@ -38,15 +38,19 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
       wsUrl: string;
       accessToken: string;
       expirationTime: string | null;
+      userId?: number | null;
       onTokenRenewed?: (nextToken: string, nextExpiration: string | null) => void;
     },
   ) {
     super();
   }
 
-  updateToken(nextToken: string, nextExpiration: string | null): void {
+  updateToken(nextToken: string, nextExpiration: string | null, nextUserId?: number | null): void {
     this.options.accessToken = nextToken;
     this.options.expirationTime = nextExpiration;
+    if (nextUserId !== undefined) {
+      this.options.userId = nextUserId;
+    }
   }
 
   async connect(): Promise<void> {
@@ -152,7 +156,35 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
         }
 
         if (msg.startsWith('c[')) {
-          console.log(`[ws] Server closed socket: ${msg}`);
+          console.warn(`[ws] Server closed socket: ${msg}`);
+          let closeCode: number | undefined;
+          let closeReason = '';
+          try {
+            const parsed = JSON.parse(msg.slice(1)) as [number?, string?];
+            closeCode = typeof parsed[0] === 'number' ? parsed[0] : undefined;
+            closeReason = typeof parsed[1] === 'string' ? parsed[1] : '';
+          } catch {
+            // ignore malformed close frame
+          }
+          failInitial(
+            new Error(
+              `Server closed WebSocket (${closeCode ?? 'unknown'}${closeReason ? `: ${closeReason}` : ''})`,
+            ),
+          );
+          if (
+            closeCode === 401 ||
+            /expired|unauthorized|invalid.*token/i.test(closeReason)
+          ) {
+            this.triggerAuthExpired(
+              `Server closed socket (${closeCode ?? 'auth'}: ${closeReason || msg})`,
+            );
+          } else {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+          }
           return;
         }
 
@@ -237,7 +269,8 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
       throw err;
     }
     console.log('[ws] Authorized. Requesting user/syncrequest...');
-    const snapshot = await this.request<SyncSnapshotData>('user/syncrequest', {});
+    const syncBody = typeof this.options.userId === 'number' ? { users: [this.options.userId] } : {};
+    const snapshot = await this.request<SyncSnapshotData>('user/syncrequest', syncBody);
     this.emit('sync', snapshot);
   }
 
@@ -273,15 +306,23 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
   }
 
   private scheduleTokenRenewal(): void {
-    if (this.renewTimer) clearTimeout(this.renewTimer);
-    if (!this.options.expirationTime) return;
+    if (this.renewTimer) {
+      clearTimeout(this.renewTimer);
+      this.renewTimer = null;
+    }
 
-    const expMs = Date.parse(this.options.expirationTime);
-    if (!Number.isFinite(expMs)) return;
+    const DEFAULT_RENEW_INTERVAL_MS = 45 * 60 * 1000;
+    let msUntilRenew = DEFAULT_RENEW_INTERVAL_MS;
+    if (this.options.expirationTime) {
+      const expMs = Date.parse(this.options.expirationTime);
+      if (Number.isFinite(expMs)) {
+        // Renew 10 minutes before expiry (or in 5s if already within 10 minutes)
+        msUntilRenew = Math.max(5_000, expMs - Date.now() - 10 * 60 * 1000);
+      }
+    }
 
-    // Renew 10 minutes before expiry (or in 5s if already within 10 minutes)
-    const msUntilRenew = Math.max(5_000, expMs - Date.now() - 10 * 60 * 1000);
     this.renewTimer = setTimeout(() => {
+      this.renewTimer = null;
       void this.performTokenRenewal();
     }, msUntilRenew);
   }
@@ -297,6 +338,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
           Accept: 'application/json',
         },
       });
+      if (this.closedManually) return;
       if (res.status === 405) {
         res = await fetch(url, {
           method: 'POST',
@@ -305,6 +347,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
             Accept: 'application/json',
           },
         });
+        if (this.closedManually) return;
       }
       if (res.status === 401) {
         this.triggerAuthExpired('Token renewal returned HTTP 401');
@@ -315,15 +358,33 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
         this.renewTimer = setTimeout(() => void this.performTokenRenewal(), 120_000);
         return;
       }
-      const data = (await res.json()) as { accessToken?: string; expirationTime?: string };
+      const data = (await res.json()) as {
+        accessToken?: string;
+        expirationTime?: string;
+        errorText?: string;
+      };
+      if (this.closedManually) return;
+      if (data?.errorText) {
+        console.warn(`[ws] Token renewal returned errorText: ${data.errorText}`);
+        if (/expired|unauthorized|invalid/i.test(data.errorText)) {
+          this.triggerAuthExpired(`Token renewal errorText: ${data.errorText}`);
+        } else {
+          this.renewTimer = setTimeout(() => void this.performTokenRenewal(), 120_000);
+        }
+        return;
+      }
       if (data?.accessToken) {
         this.options.accessToken = data.accessToken;
         this.options.expirationTime = data.expirationTime ?? null;
         this.options.onTokenRenewed?.(data.accessToken, this.options.expirationTime);
         console.log(`[ws] Token renewed (${maskToken(data.accessToken)}, expires ${this.options.expirationTime ?? 'unknown'})`);
         this.scheduleTokenRenewal();
+      } else {
+        console.warn('[ws] Token renewal response missing accessToken; retrying in 2m.');
+        this.renewTimer = setTimeout(() => void this.performTokenRenewal(), 120_000);
       }
     } catch (err) {
+      if (this.closedManually) return;
       console.warn(`[ws] Token renewal error: ${err instanceof Error ? err.message : String(err)}`);
       this.renewTimer = setTimeout(() => void this.performTokenRenewal(), 120_000);
     }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { captureTokenWithPlaywright, maskToken } from './auth.js';
 import type { SavedTokenFile } from './types.js';
-import { validateTradovateToken } from './validate.js';
+import { saveTokenFile, validateTradovateToken } from './validate.js';
 
 const ROOT_DIR = process.cwd();
 const SESSION_DIR = path.join(ROOT_DIR, '.session');
@@ -40,26 +40,7 @@ async function main(): Promise<void> {
   }
 
   const report = await validateTradovateToken(env, token, { restBaseUrl, wsUrl });
-
-  const output: SavedTokenFile = {
-    env: report.env,
-    restBaseUrl: report.restBaseUrl,
-    wsUrl: report.wsUrl,
-    accessToken: report.accessToken,
-    expirationTime: report.expirationTime,
-    userId: report.userId,
-    username: report.username,
-    accounts: report.accounts.map((a) => ({
-      id: a.id,
-      name: a.name,
-      accountType: a.accountType,
-      active: a.active,
-    })),
-    wsVerified: report.wsVerified,
-    capturedAt: new Date().toISOString(),
-  };
-
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify(output, null, 2), 'utf8');
+  const output = saveTokenFile(TOKEN_FILE, report);
 
   console.log('\n=== Tradovate Token Validated ===');
   console.log(`Environment : ${output.env.toUpperCase()}`);

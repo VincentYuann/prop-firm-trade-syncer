@@ -55,6 +55,7 @@ export interface TradovateOrder {
   price?: number;
   stopPrice?: number;
   timeInForce?: TimeInForce;
+  timestamp?: string;
 }
 
 export interface TradovateOrderVersion {
@@ -65,6 +66,7 @@ export interface TradovateOrderVersion {
   price?: number;
   stopPrice?: number;
   timeInForce?: TimeInForce;
+  timestamp?: string;
 }
 
 export interface TradovatePosition {
@@ -108,6 +110,7 @@ export interface TradovateRiskStatus {
   id?: number;
   accountId: number;
   adminAlert?: boolean;
+  adminAction?: string;
   liquidateOnly?: boolean;
   status?: string;
 }
