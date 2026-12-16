@@ -57,3 +57,18 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+@keyframes tuxedo-blink {
+  0%, 90%, 100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.15);
+  }
+}
+
+.tuxedo-cat-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tuxedo-blink 4s steps(2, end) infinite;
+}

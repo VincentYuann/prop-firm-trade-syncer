@@ -4,6 +4,7 @@ import { fmtUsd as formatUsd } from '../utils/format';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/Popover';
 import { ResizableBottomPane } from './ui/ResizableBottomPane';
 import { Switch } from './ui/Switch';
+import { TuxedoCatIcon } from './ui/TuxedoCatIcon';
 
 interface CockpitViewProps {
   state: AppState;
@@ -299,7 +300,7 @@ export function CockpitView({
             <button
               type="button"
               onClick={onNavigateConnections}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded bg-brand-blue hover:bg-brand-blue-hover text-on-brand-blue text-[12px] font-semibold cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded bg-brand-blue hover:bg-brand-blue-hover border border-transparent text-on-brand-blue text-[12px] font-semibold cursor-pointer"
             >
               <span className="material-symbols-outlined text-[15px]" aria-hidden="true">cable</span>
               <span>Connect Tradovate</span>
@@ -312,15 +313,9 @@ export function CockpitView({
             type="button"
             onClick={() => leaderDialogRef.current?.showModal()}
             disabled={state.accounts.length === 0}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
           >
-            <span
-              className="material-symbols-outlined text-[15px] text-master-gold"
-              style={{ fontVariationSettings: "'FILL' 1" }}
-              aria-hidden="true"
-            >
-              crown
-            </span>
+            <TuxedoCatIcon className="w-5 h-5 shrink-0" />
             <span>Change leader</span>
           </button>
           <button
@@ -328,7 +323,7 @@ export function CockpitView({
             onClick={() => void runAction('unfollow-all', onUnfollowAll)}
             disabled={state.accounts.length === 0 || busyAction === 'unfollow-all'}
             aria-busy={busyAction === 'unfollow-all'}
-            className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center justify-center h-7 px-2.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
           >
             {busyAction === 'unfollow-all' ? 'Unfollowing...' : 'Unfollow all'}
           </button>
@@ -337,7 +332,7 @@ export function CockpitView({
             onClick={() => void runAction('cancel-all', onCancelAllOrders)}
             disabled={!state.connection.wsConnected || busyAction === 'cancel-all'}
             aria-busy={busyAction === 'cancel-all'}
-            className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center justify-center h-7 px-2.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
           >
             {busyAction === 'cancel-all' ? 'Canceling...' : 'Cancel orders'}
           </button>
@@ -346,7 +341,7 @@ export function CockpitView({
             onClick={() => flattenDialogRef.current?.showModal()}
             disabled={!state.connection.wsConnected || busyAction === 'flatten-all'}
             aria-busy={busyAction === 'flatten-all'}
-            className="px-3 py-1 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center justify-center h-7 px-3 rounded bg-flatten-red hover:bg-flatten-red-hover border border-transparent text-on-flatten-red text-[12px] font-semibold disabled:opacity-40 cursor-pointer"
           >
             {busyAction === 'flatten-all' ? 'Flattening...' : 'Flatten All'}
           </button>
@@ -410,12 +405,11 @@ export function CockpitView({
                     <td className="px-3 py-2">
                       {isLeader ? (
                         <span
-                          className="material-symbols-outlined text-[18px] text-master-gold"
-                          style={{ fontVariationSettings: "'FILL' 1" }}
+                          className="w-9 inline-flex items-center justify-center"
                           title="Master Lead Account"
                           aria-label="Master Lead Account"
                         >
-                          crown
+                          <TuxedoCatIcon className="w-[22px] h-[22px]" />
                         </span>
                       ) : (
                         <Switch
