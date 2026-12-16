@@ -31,6 +31,23 @@
   scrollbar-color: #262932 #0E0F12;
 }
 
+:root.light {
+  color-scheme: light;
+  scrollbar-color: #CBD5E1 #F8FAFC;
+  --color-dark-bg: #F8FAFC;
+  --color-dark-sidebar: #F1F5F9;
+  --color-dark-surface: #FFFFFF;
+  --color-dark-surface-high: #E2E8F0;
+  --color-dark-border: #CBD5E1;
+  --color-dark-on-surface: #0F172A;
+  --color-dark-on-muted: #475569;
+  --color-profit: #15803D;
+  --color-profit-bg: #DCFCE7;
+  --color-on-profit-bg: #166534;
+  --color-loss: #DC2626;
+  --color-master-gold: #CA8A04;
+}
+
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--color-brand-blue);
   outline-offset: 2px;

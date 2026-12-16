@@ -53,6 +53,21 @@ export function App() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [localWsConnected, setLocalWsConnected] = useState<boolean>(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
+    typeof window !== 'undefined' && window.localStorage.getItem('tradosynco-theme') === 'light'
+      ? 'light'
+      : 'dark',
+  );
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('light', theme === 'light');
+    root.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem('tradosynco-theme', theme);
+    } catch {
+    }
+  }, [theme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -173,8 +188,8 @@ export function App() {
             </h1>
           </div>
 
-          {!localWsConnected && (
-            <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {!localWsConnected && (
               <span
                 role="status"
                 className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-flatten-red/15 border border-loss/40 font-mono text-[11px] font-semibold text-loss"
@@ -182,8 +197,20 @@ export function App() {
                 <span className="w-1.5 h-1.5 rounded-full bg-loss" aria-hidden="true" />
                 Local /ws Disconnected
               </span>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-medium text-dark-on-muted hover:text-dark-on-surface cursor-pointer transition-colors"
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                {theme === 'dark' ? 'light_mode' : 'dark_mode'}
+              </span>
+              <span className="hidden sm:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
+          </div>
         </header>
 
         {(apiError || !localWsConnected) && (
