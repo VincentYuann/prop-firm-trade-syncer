@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import { captureTokenWithPlaywright } from './auth.js';
 import { TradeSyncer } from './syncer.js';
 import type {
   SavedTokenFile,
+  SavedTokenStore,
   SyncSnapshotData,
   TradovateAccount,
   TradovateAutoLiq,
@@ -17,7 +19,7 @@ import type {
   TradovateRiskStatus,
 } from './types.js';
 import { validateTradovateToken } from './validate.js';
-import { TradovateWsClient } from './ws-client.js';
+import { TradovateWsClient, type ITradovateClient } from './ws-client.js';
 
 const ROOT_DIR = process.cwd();
 const TOKEN_FILE = path.join(ROOT_DIR, '.token.json');
@@ -177,14 +179,107 @@ function saveUiConfig(cfg: PersistedUiConfig): void {
 
 const uiConfig = loadUiConfig();
 
-let savedToken: SavedTokenFile | null = null;
-let wsClient: TradovateWsClient | null = null;
+interface ClientEntry {
+  token: SavedTokenFile;
+  ws: TradovateWsClient;
+  connected: boolean;
+  lastError: string | null;
+}
+
+class CompositeTradovateClient extends EventEmitter implements ITradovateClient {
+  private readonly onLeaderSync = (snapshot: SyncSnapshotData) => {
+    if (!replayingSnapshot) this.emit('sync', snapshot);
+  };
+  private readonly onLeaderProps = (event: TradovatePropsEvent) => {
+    this.emit('props', event);
+  };
+  private readonly onFollowerSync = (snapshot: SyncSnapshotData) => {
+    if (!replayingSnapshot) this.emit('sync', snapshot);
+  };
+  private readonly onFollowerProps = (event: TradovatePropsEvent) => {
+    this.emit('props', event);
+  };
+
+  constructor(
+    private readonly leaderWs: TradovateWsClient,
+    private readonly followerWs: TradovateWsClient,
+  ) {
+    super();
+    this.leaderWs.on('sync', this.onLeaderSync);
+    this.leaderWs.on('props', this.onLeaderProps);
+    this.followerWs.on('sync', this.onFollowerSync);
+    this.followerWs.on('props', this.onFollowerProps);
+  }
+
+  request<T = Record<string, unknown>>(endpoint: string, body?: unknown): Promise<T> {
+    return this.followerWs.request<T>(endpoint, body);
+  }
+
+  async fetchContractSymbol(contractId: number): Promise<string | null> {
+    const symbol = await this.followerWs.fetchContractSymbol(contractId);
+    if (symbol) return symbol;
+    return this.leaderWs.fetchContractSymbol(contractId);
+  }
+
+  close(): void {
+    this.leaderWs.off('sync', this.onLeaderSync);
+    this.leaderWs.off('props', this.onLeaderProps);
+    this.followerWs.off('sync', this.onFollowerSync);
+    this.followerWs.off('props', this.onFollowerProps);
+  }
+}
+
+const clientsByKey = new Map<string, ClientEntry>();
+const accountConnectionKey = new Map<number, string>();
+const authConnectingKeys = new Set<string>();
+let addingConnection = false;
+let globalAuthError: string | null = null;
 let activeSyncers: TradeSyncer[] = [];
-let wsConnected = false;
-let authConnecting = false;
+let activeCompositeClients: CompositeTradovateClient[] = [];
 let replayingSnapshot = false;
 let broadcastTimer: NodeJS.Timeout | null = null;
-let lastError: string | null = null;
+
+function getConnectionKey(token: Pick<SavedTokenFile, 'env' | 'username' | 'userId'>): string {
+  const userPart = token.username?.trim() || 'unknown';
+  const idPart = token.userId ?? 'unknown';
+  return `${token.env}:${userPart}:${idPart}`;
+}
+
+function sanitizeConnectionKey(key: string): string {
+  return key.replace(/[^a-zA-Z0-9._-]/g, '_') || 'default';
+}
+
+function getSessionDirForKey(key: string): string {
+  return path.join(SESSION_DIR, sanitizeConnectionKey(key));
+}
+
+function readTokenStore(): SavedTokenFile[] {
+  if (!fs.existsSync(TOKEN_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf8')) as Partial<SavedTokenStore> &
+      Partial<SavedTokenFile>;
+    if (Array.isArray(parsed.connections)) {
+      return parsed.connections.filter(
+        (c): c is SavedTokenFile =>
+          Boolean(c && typeof c.accessToken === 'string' && typeof c.restBaseUrl === 'string'),
+      );
+    }
+    if (typeof parsed.accessToken === 'string' && typeof parsed.restBaseUrl === 'string') {
+      return [parsed as SavedTokenFile];
+    }
+  } catch {
+  }
+  return [];
+}
+
+function writeTokenStore(connections: SavedTokenFile[]): void {
+  const payload: SavedTokenStore = { connections };
+  fs.writeFileSync(TOKEN_FILE, JSON.stringify(payload, null, 2), 'utf8');
+}
+
+function persistClientsToTokenFile(): void {
+  writeTokenStore(Array.from(clientsByKey.values()).map((c) => c.token));
+}
 
 const accountsMap = new Map<number, TradovateAccount>();
 const cashBalancesMap = new Map<number, TradovateCashBalance>();
@@ -252,39 +347,58 @@ function isAccountLocked(accountId: number): boolean {
 }
 
 async function refreshAccountLockoutStatuses(): Promise<void> {
-  if (!savedToken?.accessToken || !savedToken?.restBaseUrl || accountsMap.size === 0) return;
-  const accountIds = Array.from(accountsMap.keys());
-  try {
-    const res = await fetch(`${savedToken.restBaseUrl}/user/accountlockoutstatus`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${savedToken.accessToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ accountIds }),
-    });
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      statuses?: Array<{
-        accountId?: number;
-        locked?: boolean;
-        expirationTime?: string | null;
-        lockedUntil?: string | null;
-      }>;
-    };
-    if (!Array.isArray(data.statuses)) return;
-    for (const s of data.statuses) {
-      if (typeof s.accountId === 'number') {
-        lockoutStatusMap.set(s.accountId, {
-          locked: Boolean(s.locked),
-          expirationTime: s.expirationTime ?? s.lockedUntil ?? null,
+  if (accountsMap.size === 0 || clientsByKey.size === 0) return;
+  const idsByKey = new Map<string, number[]>();
+  for (const accountId of accountsMap.keys()) {
+    const key = accountConnectionKey.get(accountId);
+    if (!key) continue;
+    const list = idsByKey.get(key) ?? [];
+    list.push(accountId);
+    idsByKey.set(key, list);
+  }
+
+  let updated = false;
+  await Promise.all(
+    Array.from(idsByKey.entries()).map(async ([key, accountIds]) => {
+      const entry = clientsByKey.get(key);
+      if (!entry?.token.accessToken || !entry.token.restBaseUrl || accountIds.length === 0) return;
+      try {
+        const res = await fetch(`${entry.token.restBaseUrl}/user/accountlockoutstatus`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${entry.token.accessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ accountIds }),
         });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          statuses?: Array<{
+            accountId?: number;
+            locked?: boolean;
+            expirationTime?: string | null;
+            lockedUntil?: string | null;
+          }>;
+        };
+        if (!Array.isArray(data.statuses)) return;
+        for (const s of data.statuses) {
+          if (typeof s.accountId === 'number') {
+            lockoutStatusMap.set(s.accountId, {
+              locked: Boolean(s.locked),
+              expirationTime: s.expirationTime ?? s.lockedUntil ?? null,
+            });
+            updated = true;
+          }
+        }
+      } catch {
       }
-    }
+    }),
+  );
+
+  if (updated) {
     rebuildSyncers();
     broadcastState();
-  } catch {
   }
 }
 
@@ -304,20 +418,41 @@ function buildCurrentSnapshot(): SyncSnapshotData {
 function rebuildSyncers(): void {
   for (const s of activeSyncers) s.stop();
   activeSyncers = [];
-  if (!wsClient || uiConfig.risk.sessionLocked) return;
+  for (const c of activeCompositeClients) c.close();
+  activeCompositeClients = [];
+  if (uiConfig.risk.sessionLocked) return;
 
   const group = getActiveGroup();
   const leader = group.leaderAccountId ? accountsMap.get(group.leaderAccountId) : undefined;
   if (!leader || isAccountLocked(leader.id)) return;
+  const leaderKey = accountConnectionKey.get(leader.id);
+  const leaderEntry = leaderKey ? clientsByKey.get(leaderKey) : undefined;
+  if (!leaderEntry) return;
+
+  const clientsToReplay = new Set<ITradovateClient>();
 
   for (const [followerIdStr, settings] of Object.entries(group.followers)) {
     const followerId = Number(followerIdStr);
     if (!settings.enabled || followerId === leader.id || isAccountLocked(followerId)) continue;
     const follower = accountsMap.get(followerId);
     if (!follower) continue;
+    const followerKey = accountConnectionKey.get(followerId);
+    const followerEntry = followerKey ? clientsByKey.get(followerKey) : undefined;
+    if (!followerEntry) continue;
+
+    let pairClient: ITradovateClient;
+    if (leaderEntry.ws === followerEntry.ws) {
+      pairClient = followerEntry.ws;
+      if (followerEntry.connected) clientsToReplay.add(followerEntry.ws);
+    } else {
+      const composite = new CompositeTradovateClient(leaderEntry.ws, followerEntry.ws);
+      activeCompositeClients.push(composite);
+      pairClient = composite;
+      if (leaderEntry.connected || followerEntry.connected) clientsToReplay.add(composite);
+    }
 
     activeSyncers.push(
-      new TradeSyncer(wsClient, {
+      new TradeSyncer(pairClient, {
         masterAccountId: leader.id,
         masterAccountName: leader.name,
         followerAccountId: follower.id,
@@ -329,10 +464,13 @@ function rebuildSyncers(): void {
     );
   }
 
-  if (activeSyncers.length > 0 && wsConnected) {
+  if (activeSyncers.length > 0 && clientsToReplay.size > 0) {
+    const snapshot = buildCurrentSnapshot();
     replayingSnapshot = true;
     try {
-      wsClient.emit('sync', buildCurrentSnapshot());
+      for (const client of clientsToReplay) {
+        client.emit('sync', snapshot);
+      }
     } finally {
       replayingSnapshot = false;
     }
@@ -364,19 +502,37 @@ function buildStatePayload() {
       contractName: contractsMap.get(p.contractId) ?? `#${p.contractId}`,
     }));
 
+  const connections = Array.from(clientsByKey.entries()).map(([key, entry]) => ({
+    key,
+    username: entry.token.username ?? null,
+    env: entry.token.env,
+    wsUrl: entry.token.wsUrl,
+    wsConnected: entry.connected,
+    authConnecting: authConnectingKeys.has(key),
+    expirationTime: entry.token.expirationTime ?? null,
+    lastError: entry.lastError,
+    accountIds: Array.from(accountConnectionKey.entries())
+      .filter(([, ownerKey]) => ownerKey === key)
+      .map(([accountId]) => accountId),
+  }));
+
+  const entries = Array.from(clientsByKey.values());
+  const primary = entries.find((e) => e.connected) ?? entries[0] ?? null;
+
   return {
     connection: {
-      hasToken: Boolean(savedToken),
-      wsConnected,
-      authConnecting,
-      env: savedToken?.env ?? null,
-      wsUrl: savedToken?.wsUrl ?? null,
-      restBaseUrl: savedToken?.restBaseUrl ?? null,
-      username: savedToken?.username ?? null,
-      userId: savedToken?.userId ?? null,
-      expirationTime: savedToken?.expirationTime ?? null,
-      lastError,
+      hasToken: entries.length > 0,
+      wsConnected: entries.some((e) => e.connected),
+      authConnecting: addingConnection || authConnectingKeys.size > 0,
+      env: primary?.token.env ?? null,
+      wsUrl: primary?.token.wsUrl ?? null,
+      restBaseUrl: primary?.token.restBaseUrl ?? null,
+      username: primary?.token.username ?? null,
+      userId: primary?.token.userId ?? null,
+      expirationTime: primary?.token.expirationTime ?? null,
+      lastError: globalAuthError ?? entries.find((e) => e.lastError)?.lastError ?? null,
     },
+    connections,
     accounts: accounts.map((a) => ({
       ...a,
       nickname: uiConfig.nicknames[a.id] ?? '',
@@ -420,17 +576,22 @@ function broadcastState(): void {
 }
 
 async function flattenPositions(positions: TradovatePosition[]): Promise<{ succeeded: number; failed: number }> {
-  if (!wsClient || !wsConnected || positions.length === 0) {
+  if (positions.length === 0) {
     return { succeeded: 0, failed: 0 };
   }
   const results = await Promise.allSettled(
-    positions.map((pos) =>
-      wsClient!.request<{ failureReason?: string; failureText?: string }>('order/liquidateposition', {
+    positions.map((pos) => {
+      const key = accountConnectionKey.get(pos.accountId);
+      const entry = key ? clientsByKey.get(key) : undefined;
+      if (!entry || !entry.connected) {
+        return Promise.reject(new Error(`Account ${pos.accountId} is not connected`));
+      }
+      return entry.ws.request<{ failureReason?: string; failureText?: string }>('order/liquidateposition', {
         accountId: pos.accountId,
         contractId: pos.contractId,
         admin: false,
-      }),
-    ),
+      });
+    }),
   );
   let succeeded = 0;
   let failed = 0;
@@ -477,12 +638,15 @@ async function enforceRiskLimits(): Promise<void> {
   }
 }
 
-function ingestSnapshot(snapshot: SyncSnapshotData): void {
+function ingestSnapshot(connectionKey: string, snapshot: SyncSnapshotData): void {
   for (const c of snapshot.contracts ?? []) {
     if (c.id && c.name) contractsMap.set(c.id, c.name);
   }
   for (const a of snapshot.accounts ?? []) {
-    if (a.id) accountsMap.set(a.id, a);
+    if (a.id) {
+      accountsMap.set(a.id, a);
+      accountConnectionKey.set(a.id, connectionKey);
+    }
   }
   for (const cb of snapshot.cashBalances ?? []) {
     if (cb.accountId) cashBalancesMap.set(cb.accountId, cb);
@@ -504,12 +668,12 @@ function ingestSnapshot(snapshot: SyncSnapshotData): void {
   }
 
   reconcileGroupAccounts(Array.from(accountsMap.values()));
-  pushLog(`[ws] Synced snapshot: accounts=${accountsMap.size}, positions=${positionsMap.size}, orders=${ordersMap.size}`);
+  pushLog(`[ws] Synced snapshot (${connectionKey}): accounts=${accountsMap.size}, positions=${positionsMap.size}, orders=${ordersMap.size}`);
   broadcastState();
   void refreshAccountLockoutStatuses();
 }
 
-function handleProps(event: TradovatePropsEvent): void {
+function handleProps(connectionKey: string, event: TradovatePropsEvent): void {
   const e = event.entity;
   const isDeleted = event.eventType === 'Deleted';
   let checkRisk = false;
@@ -566,9 +730,11 @@ function handleProps(event: TradovatePropsEvent): void {
   } else if (event.entityType === 'account' && typeof e.id === 'number') {
     if (isDeleted) {
       accountsMap.delete(e.id);
+      accountConnectionKey.delete(e.id);
     } else {
       const prev = accountsMap.get(e.id);
       accountsMap.set(e.id, { ...prev, ...(e as unknown as TradovateAccount) });
+      accountConnectionKey.set(e.id, connectionKey);
     }
   }
 
@@ -578,128 +744,230 @@ function handleProps(event: TradovatePropsEvent): void {
   broadcastState();
 }
 
-async function connectSocketWithToken(tokenFile: SavedTokenFile): Promise<void> {
-  wsClient?.close();
-  wsConnected = false;
+function buildSavedTokenFromReport(
+  report: Awaited<ReturnType<typeof validateTradovateToken>>,
+): SavedTokenFile {
+  return {
+    env: report.env,
+    restBaseUrl: report.restBaseUrl,
+    wsUrl: report.wsUrl,
+    accessToken: report.accessToken,
+    expirationTime: report.expirationTime,
+    userId: report.userId,
+    username: report.username,
+    accounts: report.accounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      accountType: a.accountType,
+      active: a.active,
+    })),
+    wsVerified: report.wsVerified,
+    capturedAt: new Date().toISOString(),
+  };
+}
 
-  const client = new TradovateWsClient({
+function createClientEntry(key: string, tokenFile: SavedTokenFile, initialError: string | null = null): ClientEntry {
+  const existing = clientsByKey.get(key);
+  if (existing) {
+    existing.ws.close();
+  }
+
+  for (const acc of tokenFile.accounts ?? []) {
+    if (acc.id) accountConnectionKey.set(acc.id, key);
+  }
+
+  const ws = new TradovateWsClient({
     restBaseUrl: tokenFile.restBaseUrl,
     wsUrl: tokenFile.wsUrl,
     accessToken: tokenFile.accessToken,
     expirationTime: tokenFile.expirationTime,
     userId: tokenFile.userId,
     onTokenRenewed: (nextToken, nextExpiration) => {
-      if (savedToken) {
-        savedToken.accessToken = nextToken;
-        savedToken.expirationTime = nextExpiration;
-        fs.writeFileSync(TOKEN_FILE, JSON.stringify(savedToken, null, 2), 'utf8');
-        pushLog('[auth] Renewed Tradovate access token.');
+      const current = clientsByKey.get(key);
+      if (current) {
+        current.token.accessToken = nextToken;
+        current.token.expirationTime = nextExpiration;
+        persistClientsToTokenFile();
+        pushLog(`[auth] Renewed Tradovate access token (${key}).`);
         broadcastState();
       }
     },
   });
 
-  client.on('sync', (snapshot: SyncSnapshotData) => {
+  const entry: ClientEntry = {
+    token: tokenFile,
+    ws,
+    connected: false,
+    lastError: initialError,
+  };
+
+  ws.on('sync', (snapshot: SyncSnapshotData) => {
     if (replayingSnapshot) return;
-    wsConnected = true;
-    lastError = null;
-    ingestSnapshot(snapshot);
+    entry.connected = true;
+    entry.lastError = null;
+    ingestSnapshot(key, snapshot);
   });
 
-  client.on('props', handleProps);
-  client.on('authExpired', () => {
-    wsConnected = false;
-    lastError = 'Access token expired. Click Connect Tradovate to refresh.';
-    pushLog('[auth] Token expired — WebSocket paused.');
+  ws.on('props', (event: TradovatePropsEvent) => handleProps(key, event));
+
+  ws.on('authExpired', () => {
+    entry.connected = false;
+    entry.lastError = 'Access token expired. Click Refresh to reconnect.';
+    pushLog(`[auth] Token expired (${key}) — WebSocket paused.`);
     broadcastState();
   });
 
-  wsClient = client;
-  rebuildSyncers();
-  await client.connect();
+  clientsByKey.set(key, entry);
+  return entry;
 }
 
-async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
-  if (authConnecting) return;
-  authConnecting = true;
-  lastError = null;
+async function connectTokenEntry(key: string, tokenFile: SavedTokenFile): Promise<void> {
+  const entry = createClientEntry(key, tokenFile);
+  rebuildSyncers();
+  await entry.ws.connect();
+}
+
+function movePendingSessionDir(pendingDir: string, key: string): void {
+  const targetDir = getSessionDirForKey(key);
+  if (pendingDir === targetDir) return;
+  try {
+    if (fs.existsSync(targetDir)) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+    fs.renameSync(pendingDir, targetDir);
+  } catch {
+  }
+}
+
+async function connectAddSession(): Promise<void> {
+  if (addingConnection) return;
+  addingConnection = true;
+  globalAuthError = null;
+  pushLog('[auth] Opening browser login to add Tradovate connection...');
   broadcastState();
 
+  const pendingDir = path.join(SESSION_DIR, `pending-${Date.now()}`);
   try {
-    if (fs.existsSync(TOKEN_FILE)) {
-      const existing = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf8')) as SavedTokenFile;
-      try {
-        const report = await validateTradovateToken(existing.env, existing.accessToken, {
-          restBaseUrl: existing.restBaseUrl,
-          wsUrl: existing.wsUrl,
-        });
-        savedToken = {
-          env: report.env,
-          restBaseUrl: report.restBaseUrl,
-          wsUrl: report.wsUrl,
-          accessToken: report.accessToken,
-          expirationTime: report.expirationTime,
-          userId: report.userId,
-          username: report.username,
-          accounts: report.accounts.map((a) => ({
-            id: a.id,
-            name: a.name,
-            accountType: a.accountType,
-            active: a.active,
-          })),
-          wsVerified: report.wsVerified,
-          capturedAt: new Date().toISOString(),
-        };
-        fs.writeFileSync(TOKEN_FILE, JSON.stringify(savedToken, null, 2), 'utf8');
-        await connectSocketWithToken(savedToken);
-        return;
-      } catch (err) {
-        if (!interactiveIfNeeded) {
-          lastError = err instanceof Error ? err.message : String(err);
-          pushLog(`[auth] Saved token invalid: ${lastError}`);
-          return;
-        }
-      }
-    }
-
-    if (!interactiveIfNeeded) {
-      pushLog('[auth] No .token.json found. Use Connections -> Connect Tradovate.');
-      return;
-    }
-
-    pushLog('[auth] Opening browser login to capture Tradovate session...');
-    broadcastState();
-    const captured = await captureTokenWithPlaywright({ sessionDir: SESSION_DIR });
+    const captured = await captureTokenWithPlaywright({ sessionDir: pendingDir, fresh: true });
     const report = await validateTradovateToken(captured.env, captured.accessToken, {
       restBaseUrl: captured.restBaseUrl,
       wsUrl: captured.wsUrl,
     });
-    savedToken = {
-      env: report.env,
-      restBaseUrl: report.restBaseUrl,
-      wsUrl: report.wsUrl,
-      accessToken: report.accessToken,
-      expirationTime: report.expirationTime,
-      userId: report.userId,
-      username: report.username,
-      accounts: report.accounts.map((a) => ({
-        id: a.id,
-        name: a.name,
-        accountType: a.accountType,
-        active: a.active,
-      })),
-      wsVerified: report.wsVerified,
-      capturedAt: new Date().toISOString(),
-    };
-    fs.writeFileSync(TOKEN_FILE, JSON.stringify(savedToken, null, 2), 'utf8');
-    await connectSocketWithToken(savedToken);
+    const tokenFile = buildSavedTokenFromReport(report);
+    const key = getConnectionKey(tokenFile);
+    movePendingSessionDir(pendingDir, key);
+    await connectTokenEntry(key, tokenFile);
+    persistClientsToTokenFile();
+    pushLog(`[auth] Connected ${key}.`);
   } catch (err) {
-    lastError = err instanceof Error ? err.message : String(err);
-    pushLog(`[auth] Connection error: ${lastError}`);
+    globalAuthError = err instanceof Error ? err.message : String(err);
+    pushLog(`[auth] Connection error: ${globalAuthError}`);
+    try {
+      if (fs.existsSync(pendingDir)) {
+        fs.rmSync(pendingDir, { recursive: true, force: true });
+      }
+    } catch {
+    }
   } finally {
-    authConnecting = false;
+    addingConnection = false;
     broadcastState();
   }
+}
+
+async function connectRefreshSession(connectionKey?: string): Promise<void> {
+  const targetKey = connectionKey ?? clientsByKey.keys().next().value;
+  if (!targetKey) {
+    await connectAddSession();
+    return;
+  }
+  if (authConnectingKeys.has(targetKey)) return;
+  authConnectingKeys.add(targetKey);
+  globalAuthError = null;
+  const existingEntry = clientsByKey.get(targetKey);
+  if (existingEntry) existingEntry.lastError = null;
+  broadcastState();
+
+  try {
+    let tokenFile: SavedTokenFile | null = null;
+    if (existingEntry) {
+      try {
+        const report = await validateTradovateToken(existingEntry.token.env, existingEntry.token.accessToken, {
+          restBaseUrl: existingEntry.token.restBaseUrl,
+          wsUrl: existingEntry.token.wsUrl,
+        });
+        tokenFile = buildSavedTokenFromReport(report);
+      } catch {
+      }
+    }
+
+    if (!tokenFile) {
+      pushLog(`[auth] Opening browser login to refresh ${targetKey}...`);
+      broadcastState();
+      const captured = await captureTokenWithPlaywright({ sessionDir: getSessionDirForKey(targetKey) });
+      const report = await validateTradovateToken(captured.env, captured.accessToken, {
+        restBaseUrl: captured.restBaseUrl,
+        wsUrl: captured.wsUrl,
+      });
+      tokenFile = buildSavedTokenFromReport(report);
+    }
+
+    const nextKey = getConnectionKey(tokenFile);
+    if (nextKey !== targetKey && existingEntry) {
+      existingEntry.ws.close();
+      clientsByKey.delete(targetKey);
+    }
+    await connectTokenEntry(nextKey, tokenFile);
+    persistClientsToTokenFile();
+    pushLog(`[auth] Refreshed ${nextKey}.`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const current = clientsByKey.get(targetKey);
+    if (current) {
+      current.lastError = msg;
+    } else {
+      globalAuthError = msg;
+    }
+    pushLog(`[auth] Refresh error (${targetKey}): ${msg}`);
+  } finally {
+    authConnectingKeys.delete(targetKey);
+    broadcastState();
+  }
+}
+
+async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
+  const savedList = readTokenStore();
+  if (savedList.length === 0) {
+    if (!interactiveIfNeeded) {
+      pushLog('[auth] No .token.json found. Use Connections -> Connect Tradovate.');
+      return;
+    }
+    await connectAddSession();
+    return;
+  }
+
+  for (const existing of savedList) {
+    const existingKey = getConnectionKey(existing);
+    authConnectingKeys.add(existingKey);
+    broadcastState();
+    try {
+      const report = await validateTradovateToken(existing.env, existing.accessToken, {
+        restBaseUrl: existing.restBaseUrl,
+        wsUrl: existing.wsUrl,
+      });
+      const tokenFile = buildSavedTokenFromReport(report);
+      const nextKey = getConnectionKey(tokenFile);
+      await connectTokenEntry(nextKey, tokenFile);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      createClientEntry(existingKey, existing, msg);
+      pushLog(`[auth] Saved token invalid (${existingKey}): ${msg}`);
+    } finally {
+      authConnectingKeys.delete(existingKey);
+    }
+  }
+
+  persistClientsToTokenFile();
+  broadcastState();
 }
 
 async function readJsonBody<T = Record<string, unknown>>(req: http.IncomingMessage): Promise<T> {
@@ -747,8 +1015,81 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/connect') {
-      void initializeSession(true);
+      const body = await readJsonBody<{ mode?: 'add' | 'refresh'; connectionKey?: string }>(req);
+      if (body.mode !== undefined && body.mode !== 'add' && body.mode !== 'refresh') {
+        throw new HttpError(400, 'Invalid mode (expected add or refresh)');
+      }
+      if (body.connectionKey !== undefined && typeof body.connectionKey !== 'string') {
+        throw new HttpError(400, 'Invalid connectionKey');
+      }
+      const mode = body.mode ?? (clientsByKey.size === 0 ? 'add' : 'refresh');
+      if (mode === 'add') {
+        void connectAddSession();
+      } else {
+        if (body.connectionKey && !clientsByKey.has(body.connectionKey)) {
+          throw new HttpError(404, 'Connection not found');
+        }
+        void connectRefreshSession(body.connectionKey);
+      }
       return sendJson(res, 202, { started: true });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/remove') {
+      const body = await readJsonBody<{ connectionKey?: string }>(req);
+      if (typeof body.connectionKey !== 'string' || !body.connectionKey) {
+        throw new HttpError(400, 'connectionKey is required');
+      }
+      const entry = clientsByKey.get(body.connectionKey);
+      if (!entry) {
+        throw new HttpError(404, 'Connection not found');
+      }
+
+      entry.ws.close();
+      clientsByKey.delete(body.connectionKey);
+      authConnectingKeys.delete(body.connectionKey);
+
+      const removedAccountIds = new Set<number>();
+      for (const [accountId, ownerKey] of accountConnectionKey.entries()) {
+        if (ownerKey === body.connectionKey) {
+          removedAccountIds.add(accountId);
+        }
+      }
+
+      for (const accountId of removedAccountIds) {
+        accountConnectionKey.delete(accountId);
+        accountsMap.delete(accountId);
+        cashBalancesMap.delete(accountId);
+        autoLiqMap.delete(accountId);
+        riskStatusMap.delete(accountId);
+        lockoutStatusMap.delete(accountId);
+      }
+
+      for (const [posId, pos] of positionsMap.entries()) {
+        if (removedAccountIds.has(pos.accountId)) positionsMap.delete(posId);
+      }
+      for (const [orderId, ord] of ordersMap.entries()) {
+        if (removedAccountIds.has(ord.accountId)) {
+          ordersMap.delete(orderId);
+          orderVersionsMap.delete(orderId);
+        }
+      }
+
+      const remainingAccounts = Array.from(accountsMap.values());
+      for (const group of uiConfig.groups) {
+        for (const accountId of removedAccountIds) {
+          delete group.followers[accountId];
+        }
+        if (group.leaderAccountId && removedAccountIds.has(group.leaderAccountId)) {
+          group.leaderAccountId = remainingAccounts[0]?.id ?? null;
+        }
+      }
+
+      saveUiConfig(uiConfig);
+      persistClientsToTokenFile();
+      rebuildSyncers();
+      pushLog(`[auth] Removed connection ${body.connectionKey}.`);
+      broadcastState();
+      return sendJson(res, 200, buildStatePayload());
     }
 
     if (req.method === 'POST' && pathname === '/api/accounts/nickname') {
@@ -916,7 +1257,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/risk/lock-accounts') {
-      if (!savedToken?.accessToken || !savedToken?.restBaseUrl) {
+      if (clientsByKey.size === 0) {
         throw new HttpError(400, 'Connect to Tradovate before locking accounts');
       }
       const body = await readJsonBody<{
@@ -937,18 +1278,25 @@ const server = http.createServer(async (req, res) => {
         ) {
           throw new HttpError(400, 'Invalid durationMinutes in locks');
         }
+        const key = accountConnectionKey.get(item.accountId);
+        const entry = key ? clientsByKey.get(key) : undefined;
+        if (!entry?.token.accessToken || !entry?.token.restBaseUrl) {
+          throw new HttpError(400, `No active Tradovate connection for account ${item.accountId}`);
+        }
       }
 
       for (const item of body.locks) {
+        const key = accountConnectionKey.get(item.accountId)!;
+        const entry = clientsByKey.get(key)!;
         const durationMinutes =
           item.durationMinutes === 0
             ? Math.max(1, Math.ceil((getNext1700CtEpochMs() - Date.now()) / 60_000))
             : Math.round(item.durationMinutes);
 
-        const tvRes = await fetch(`${savedToken.restBaseUrl}/user/createaccountlockout`, {
+        const tvRes = await fetch(`${entry.token.restBaseUrl}/user/createaccountlockout`, {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${savedToken.accessToken}`,
+            Authorization: `Bearer ${entry.token.accessToken}`,
             'Content-Type': 'application/json',
             Accept: 'application/json',
           },
@@ -985,7 +1333,9 @@ const server = http.createServer(async (req, res) => {
       if (!isValidAccountId(body.accountId)) {
         throw new HttpError(400, 'Invalid accountId');
       }
-      if (wsClient && wsConnected) {
+      const key = accountConnectionKey.get(body.accountId);
+      const entry = key ? clientsByKey.get(key) : undefined;
+      if (entry?.connected) {
         const openPos = Array.from(positionsMap.values()).filter(
           (p) => p.accountId === body.accountId && p.netPos !== 0,
         );
@@ -999,7 +1349,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/orders/flatten-all') {
-      if (wsClient && wsConnected) {
+      if (Array.from(clientsByKey.values()).some((c) => c.connected)) {
         const openPos = Array.from(positionsMap.values()).filter((p) => p.netPos !== 0);
         const { succeeded, failed } = await flattenPositions(openPos);
         pushLog(`[order] Flatten All executed (${succeeded}/${openPos.length} liquidated${failed ? `, ${failed} failed` : ''}).`);
@@ -1009,16 +1359,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/orders/cancel-all') {
-      if (wsClient && wsConnected) {
+      if (Array.from(clientsByKey.values()).some((c) => c.connected)) {
         const working = Array.from(ordersMap.values()).filter(
           (o) => o.ordStatus === 'Working' || o.ordStatus === 'Accepted',
         );
         const results = await Promise.allSettled(
-          working.map((o) =>
-            wsClient!.request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
+          working.map((o) => {
+            const key = accountConnectionKey.get(o.accountId);
+            const entry = key ? clientsByKey.get(key) : undefined;
+            if (!entry || !entry.connected) {
+              return Promise.reject(new Error(`Account ${o.accountId} is not connected`));
+            }
+            return entry.ws.request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
               orderId: o.id,
-            }),
-          ),
+            });
+          }),
         );
         let succeeded = 0;
         let failed = 0;

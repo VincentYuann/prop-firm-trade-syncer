@@ -39,6 +39,10 @@ export interface SavedTokenFile {
   capturedAt: string;
 }
 
+export interface SavedTokenStore {
+  connections: SavedTokenFile[];
+}
+
 export type OrderAction = 'Buy' | 'Sell';
 export type OrderType = 'Market' | 'Limit' | 'Stop' | 'StopLimit';
 export type TimeInForce = 'Day' | 'GTC' | 'IOC' | 'FOK';
