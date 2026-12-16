@@ -6,7 +6,9 @@ import { ResizableBottomPane } from './ui/ResizableBottomPane';
 
 interface ConnectionsViewProps {
   state: AppState;
-  onConnect: () => Promise<boolean> | void;
+  onAddConnection: () => Promise<boolean> | void;
+  onRefreshConnection: (connectionKey: string) => Promise<boolean> | void;
+  onRemoveConnection: (connectionKey: string) => Promise<boolean> | void;
 }
 
 function getClusterLabel(wsUrl: string | null): string {
@@ -18,168 +20,193 @@ function getClusterLabel(wsUrl: string | null): string {
   }
 }
 
-export function ConnectionsView({ state, onConnect }: ConnectionsViewProps) {
-  const { connection, accounts, logs } = state;
+function formatExpiry(expirationTime: string | null): string {
+  if (!expirationTime) return '—';
+  const date = new Date(expirationTime);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
-  const expiryText = connection.expirationTime
-    ? new Date(connection.expirationTime).toLocaleString([], {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : 'Not captured';
-
-  const totalBalance = accounts.reduce((sum, a) => sum + a.cashBalance, 0);
+export function ConnectionsView({
+  state,
+  onAddConnection,
+  onRefreshConnection,
+  onRemoveConnection,
+}: ConnectionsViewProps) {
+  const { connection, connections, accounts, logs } = state;
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       <div className="flex-1 min-h-0 overflow-auto p-6">
         <div className="max-w-5xl flex flex-col gap-5">
-          <div>
-            <h2 className="font-headline text-[18px] font-semibold">Connections</h2>
-            <p className="text-[13px] text-dark-on-muted">
-              One Tradovate login streams all sub-accounts on that cluster over a single WebSocket.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="font-headline text-[18px] font-semibold">Connections</h2>
+              <p className="text-[13px] text-dark-on-muted">
+                Each Tradovate login streams its sub-accounts over a dedicated WebSocket.
+              </p>
+            </div>
+
+            <Button
+              variant="primary"
+              size="md"
+              disabled={connection.authConnecting}
+              aria-busy={connection.authConnecting}
+              onClick={() => void onAddConnection()}
+              className="shrink-0"
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                add
+              </span>
+              <span>
+                {connection.authConnecting ? 'Waiting for sign-in...' : '+ Add Connection'}
+              </span>
+            </Button>
           </div>
 
-          {connection.lastError && (
+          {connection.lastError && connections.length === 0 && (
             <AlertBanner
               actionLabel="Retry Login"
               actionDisabled={connection.authConnecting}
-              onAction={() => void onConnect()}
+              onAction={() => void onAddConnection()}
             >
               <strong className="font-semibold">Connection failed:</strong> {connection.lastError}
             </AlertBanner>
           )}
 
-          <article className="rounded-md bg-dark-surface border border-dark-border overflow-hidden">
-            <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4 border-b border-dark-border">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-10 h-10 rounded-md bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
-                  <span
-                    className={`material-symbols-outlined text-[20px] ${
-                      connection.wsConnected ? 'text-profit' : 'text-dark-on-muted'
-                    }`}
-                    aria-hidden="true"
+          {connections.length === 0 ? (
+            <div className="rounded-md bg-dark-surface border border-dark-border px-5 py-8 text-center">
+              <p className="text-[13px] text-dark-on-muted">
+                No active Tradovate logins. Click <strong>+ Add Connection</strong> to sign in and load your accounts.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {connections.map((conn) => {
+                const connAccounts = accounts.filter((a) => conn.accountIds.includes(a.id));
+                const statusLabel = conn.authConnecting
+                  ? 'Connecting...'
+                  : conn.wsConnected
+                    ? 'Connected'
+                    : 'Disconnected';
+
+                return (
+                  <article
+                    key={conn.key}
+                    className="rounded-md bg-dark-surface border border-dark-border overflow-hidden"
                   >
-                    cable
-                  </span>
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-mono text-[15px] font-semibold text-dark-on-surface">
-                      {connection.username ?? 'No active Tradovate login'}
-                    </h3>
-                    {connection.env && (
-                      <span className="px-2 py-0.5 rounded bg-dark-surface-high border border-dark-border font-mono text-[11px] uppercase text-dark-on-muted">
-                        {connection.env}
-                      </span>
-                    )}
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                        connection.wsConnected
-                          ? 'bg-profit-bg/50 text-on-profit-bg'
-                          : 'bg-dark-surface-high text-dark-on-muted'
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          connection.wsConnected ? 'bg-profit' : 'bg-dark-on-muted'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      {connection.wsConnected ? 'Connected · 2.5s heartbeat' : 'Disconnected'}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[12px] text-dark-on-muted">
-                    {accounts.length} account{accounts.length === 1 ? '' : 's'} · Total Balance{' '}
-                    <span className="font-mono text-dark-on-surface tabular-nums">{fmtUsd(totalBalance)}</span>
-                  </p>
-                </div>
-              </div>
-
-              <Button
-                variant="primary"
-                size="md"
-                disabled={connection.authConnecting}
-                aria-busy={connection.authConnecting}
-                onClick={() => void onConnect()}
-                className="shrink-0"
-              >
-                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                  {connection.wsConnected ? 'refresh' : 'login'}
-                </span>
-                <span>
-                  {connection.authConnecting
-                    ? 'Waiting for browser sign-in...'
-                    : connection.wsConnected
-                      ? 'Refresh Session'
-                      : 'Connect Tradovate'}
-                </span>
-              </Button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-dark-border border-b border-dark-border bg-dark-bg/50">
-              <div className="px-5 py-2.5">
-                <div className="text-[11px] font-semibold text-dark-on-muted">API Cluster</div>
-                <div className="mt-0.5 font-mono text-[12px] text-dark-on-surface truncate">
-                  {getClusterLabel(connection.wsUrl)}
-                </div>
-              </div>
-              <div className="px-5 py-2.5">
-                <div className="text-[11px] font-semibold text-dark-on-muted">User ID</div>
-                <div className="mt-0.5 font-mono text-[12px] text-dark-on-surface tabular-nums">
-                  {connection.userId ?? '—'}
-                </div>
-              </div>
-              <div className="px-5 py-2.5">
-                <div className="text-[11px] font-semibold text-dark-on-muted">Token Expires</div>
-                <div className="mt-0.5 font-mono text-[12px] text-dark-on-surface tabular-nums">{expiryText}</div>
-              </div>
-            </div>
-
-            <div className="bg-dark-bg">
-              {accounts.length === 0 ? (
-                <div className="px-5 py-6 text-center text-[13px] text-dark-on-muted">
-                  Sign in via <strong>Connect Tradovate</strong> to load your accounts.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead className="bg-dark-surface/60 border-b border-dark-border">
-                      <tr>
-                        <th scope="col" className="px-5 py-2 text-[12px] font-semibold text-dark-on-muted">Account</th>
-                        <th scope="col" className="px-5 py-2 text-[12px] font-semibold text-dark-on-muted">Nickname</th>
-                        <th scope="col" className="px-5 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Day P&amp;L</th>
-                        <th scope="col" className="px-5 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Balance</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-dark-border">
-                      {accounts.map((acc) => (
-                        <tr key={acc.id} className="hover:bg-dark-surface-high">
-                          <td className="px-5 py-2 font-mono text-[12px] text-dark-on-surface">{acc.name}</td>
-                          <td className="px-5 py-2 text-[12px] text-dark-on-muted">
-                            {acc.nickname || '—'}
-                          </td>
-                          <td
-                            className={`px-5 py-2 font-mono text-[12px] text-right tabular-nums ${
-                              acc.realizedPnL >= 0 ? 'text-profit' : 'text-loss'
+                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-dark-border">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-8 h-8 rounded bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
+                          <span
+                            className={`material-symbols-outlined text-[18px] ${
+                              conn.wsConnected ? 'text-profit' : 'text-dark-on-muted'
                             }`}
+                            aria-hidden="true"
                           >
-                            {fmtUsd(acc.realizedPnL, { showPlus: true })}
-                          </td>
-                          <td className="px-5 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums">
-                            {fmtUsd(acc.cashBalance)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                            cable
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-mono text-[14px] font-semibold text-dark-on-surface truncate">
+                              {conn.username ?? 'Tradovate Session'}
+                            </h3>
+                            <span className="px-1.5 py-0.5 rounded bg-dark-surface-high border border-dark-border font-mono text-[10px] uppercase text-dark-on-muted">
+                              {conn.env}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                conn.wsConnected
+                                  ? 'bg-profit-bg/50 text-on-profit-bg'
+                                  : 'bg-dark-surface-high text-dark-on-muted'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  conn.wsConnected ? 'bg-profit' : 'bg-dark-on-muted'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-dark-on-muted font-mono">
+                            <span>Cluster: {getClusterLabel(conn.wsUrl)}</span>
+                            <span className="tabular-nums">Expires: {formatExpiry(conn.expirationTime)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={conn.authConnecting}
+                          aria-busy={conn.authConnecting}
+                          onClick={() => void onRefreshConnection(conn.key)}
+                        >
+                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                            refresh
+                          </span>
+                          <span>Refresh</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={conn.authConnecting}
+                          onClick={() => void onRemoveConnection(conn.key)}
+                          className="text-loss hover:text-loss hover:bg-flatten-red/15"
+                        >
+                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                            delete
+                          </span>
+                          <span>Remove</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    {conn.lastError && (
+                      <div className="p-3 border-b border-dark-border bg-dark-bg">
+                        <AlertBanner
+                          actionLabel="Refresh"
+                          actionDisabled={conn.authConnecting}
+                          onAction={() => void onRefreshConnection(conn.key)}
+                        >
+                          {conn.lastError}
+                        </AlertBanner>
+                      </div>
+                    )}
+
+                    <div className="px-4 py-2.5 bg-dark-bg flex flex-wrap items-center gap-2">
+                      {connAccounts.length === 0 ? (
+                        <span className="text-[12px] text-dark-on-muted">No accounts loaded.</span>
+                      ) : (
+                        connAccounts.map((acc) => (
+                          <div
+                            key={acc.id}
+                            className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px]"
+                          >
+                            <span className="font-mono text-dark-on-surface">
+                              {acc.nickname ? `${acc.nickname} (${acc.name})` : acc.name}
+                            </span>
+                            <span className="font-mono text-dark-on-muted tabular-nums">
+                              {fmtUsd(acc.cashBalance)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
-          </article>
+          )}
         </div>
       </div>
 

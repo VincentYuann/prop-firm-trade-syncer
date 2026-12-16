@@ -4,6 +4,7 @@ import { CockpitView } from './components/CockpitView';
 import { ConnectionsView } from './components/ConnectionsView';
 import { RiskView } from './components/RiskView';
 import { Sidebar } from './components/Sidebar';
+import { AlertBanner } from './components/ui/AlertBanner';
 import type { AppState, NavTab, RiskConfig } from './types';
 
 const INITIAL_STATE: AppState = {
@@ -19,6 +20,7 @@ const INITIAL_STATE: AppState = {
     expirationTime: null,
     lastError: null,
   },
+  connections: [],
   accounts: [],
   positions: [],
   orders: [],
@@ -49,6 +51,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('cockpit');
   const [state, setState] = useState<AppState>(INITIAL_STATE);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [localWsConnected, setLocalWsConnected] = useState<boolean>(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
@@ -77,6 +80,11 @@ export function App() {
       if (cancelled) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      ws.onopen = () => {
+        if (!cancelled) {
+          setLocalWsConnected(true);
+        }
+      };
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data as string) as { type: string; data: AppState };
@@ -88,6 +96,7 @@ export function App() {
       };
       ws.onclose = () => {
         if (!cancelled) {
+          setLocalWsConnected(false);
           reconnectTimer = setTimeout(connectWs, 3000);
         }
       };
@@ -141,8 +150,6 @@ export function App() {
           setActiveTab(tab);
           setMobileNavOpen(false);
         }}
-        wsConnected={state.connection.wsConnected}
-        env={state.connection.env}
         sessionLocked={state.risk.sessionLocked}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
@@ -166,30 +173,31 @@ export function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="font-mono text-[12px] text-dark-on-muted">
-              {state.connection.username ?? 'Local Session'}
-            </span>
-          </div>
+          {!localWsConnected && (
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-flatten-red/15 border border-loss/40 font-mono text-[11px] font-semibold text-loss"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-loss" aria-hidden="true" />
+                Local /ws Disconnected
+              </span>
+            </div>
+          )}
         </header>
 
-        {apiError && (
-          <div
-            role="alert"
-            className="px-4 md:px-6 py-2.5 bg-flatten-red/15 border-b border-loss/40 text-loss flex items-center justify-between gap-3"
-          >
-            <div className="flex items-center gap-2 text-[12px] font-medium min-w-0">
-              <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">error</span>
-              <span className="truncate">{apiError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setApiError(null)}
-              aria-label="Dismiss error"
-              className="px-2 py-0.5 rounded border border-loss/40 hover:bg-flatten-red/20 text-[11px] font-semibold text-loss shrink-0 cursor-pointer"
-            >
-              Dismiss
-            </button>
+        {(apiError || !localWsConnected) && (
+          <div className="px-4 md:px-6 pt-3 shrink-0 flex flex-col gap-2">
+            {apiError && (
+              <AlertBanner actionLabel="Dismiss" onAction={() => setApiError(null)}>
+                {apiError}
+              </AlertBanner>
+            )}
+            {!localWsConnected && (
+              <AlertBanner>
+                Lost connection to local SyncDesk server (/ws). Reconnecting...
+              </AlertBanner>
+            )}
           </div>
         )}
 
@@ -232,7 +240,13 @@ export function App() {
         {activeTab === 'connections' && (
           <ConnectionsView
             state={state}
-            onConnect={() => postJson('/api/auth/connect')}
+            onAddConnection={() => postJson('/api/auth/connect', { mode: 'add' })}
+            onRefreshConnection={(connectionKey) =>
+              postJson('/api/auth/connect', { mode: 'refresh', connectionKey })
+            }
+            onRemoveConnection={(connectionKey) =>
+              postJson('/api/auth/remove', { connectionKey })
+            }
           />
         )}
 

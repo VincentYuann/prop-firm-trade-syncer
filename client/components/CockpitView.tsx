@@ -140,7 +140,7 @@ export function CockpitView({
 
         <div className="flex flex-wrap items-center gap-6">
           <div className="flex items-center gap-1.5">
-            <span className="text-[13px] text-dark-on-muted">Total Day PNL</span>
+            <span className="text-[13px] text-dark-on-muted">Total Day P&amp;L</span>
             <span
               className={`font-mono text-[13px] font-medium tabular-nums ${
                 totalDayPnl >= 0 ? 'text-profit' : 'text-loss'
@@ -281,8 +281,8 @@ export function CockpitView({
       )}
 
       <div className="flex-1 min-h-0 overflow-auto bg-dark-bg border-b border-dark-border flex flex-col justify-between">
-        <table className="w-full text-left border-collapse">
-          <thead className="bg-dark-surface border-b border-dark-border">
+        <table className="w-full min-w-[820px] text-left border-collapse">
+          <thead className="sticky top-0 z-10 bg-dark-surface border-b border-dark-border">
             <tr>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Follow</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Account</th>
@@ -290,7 +290,7 @@ export function CockpitView({
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Position</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Balance</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Avg. Price</th>
-              <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Day PNL</th>
+              <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Day P&amp;L</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Qty</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Ratio</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Actions</th>
@@ -353,10 +353,14 @@ export function CockpitView({
                       {editingAccountId === acc.id ? (
                         <form
                           className="inline-flex items-center gap-1.5"
-                          onSubmit={(e) => {
+                          onSubmit={async (e) => {
                             e.preventDefault();
-                            void onSaveNickname(acc.id, nicknameDraft);
-                            setEditingAccountId(null);
+                            const ok = await runAction(`nickname-${acc.id}`, () =>
+                              onSaveNickname(acc.id, nicknameDraft),
+                            );
+                            if (ok !== false) {
+                              setEditingAccountId(null);
+                            }
                           }}
                         >
                           <input
@@ -541,7 +545,7 @@ export function CockpitView({
         }
       >
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full min-w-[820px] text-left border-collapse">
             <thead className="sticky top-0 bg-dark-surface border-b border-dark-border z-10">
               <tr>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Time</th>
@@ -610,6 +614,11 @@ export function CockpitView({
               )}
             </tbody>
           </table>
+          {filteredOrders.length > 30 && (
+            <div className="px-4 py-2 border-t border-dark-border bg-dark-surface/60 text-[12px] text-dark-on-muted">
+              Showing latest 30 of {filteredOrders.length} orders
+            </div>
+          )}
         </div>
       </ResizableBottomPane>
 
@@ -715,7 +724,7 @@ export function CockpitView({
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-[13px] font-semibold truncate">{g.name}</span>
                   {isActive && (
-                    <span className="px-1.5 py-0.5 rounded bg-brand-blue/20 text-brand-blue text-[10px] font-semibold">
+                    <span className="px-1.5 py-0.5 rounded bg-brand-blue text-on-brand-blue text-[10px] font-semibold">
                       Active
                     </span>
                   )}

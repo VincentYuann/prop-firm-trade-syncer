@@ -20,7 +20,9 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   xs: 'px-2 py-0.5 text-[11px]',
   sm: 'px-2.5 py-1 text-[12px]',
   md: 'px-3.5 py-1.5 text-[12px]',
-};export function Button({
+};
+
+export function Button({
   variant = 'secondary',
   size = 'sm',
   type = 'button',

@@ -27,7 +27,41 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
   const [selectedDurations, setSelectedDurations] = useState<Record<number, string>>({});
   const [pendingConfirmLocks, setPendingConfirmLocks] = useState<LockRequestItem[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const [dllDraft, setDllDraft] = useState(() => String(risk.dllLimit));
+  const [dptDraft, setDptDraft] = useState(() => String(risk.dptTarget));
   const lockDialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    setDllDraft(String(risk.dllLimit));
+  }, [risk.dllLimit]);
+
+  useEffect(() => {
+    setDptDraft(String(risk.dptTarget));
+  }, [risk.dptTarget]);
+
+  const commitDllDraft = () => {
+    const val = Number(dllDraft);
+    if (Number.isFinite(val) && val >= 50) {
+      if (val !== risk.dllLimit) {
+        onUpdateRisk({ dllLimit: val });
+      }
+      setDllDraft(String(val));
+    } else {
+      setDllDraft(String(risk.dllLimit));
+    }
+  };
+
+  const commitDptDraft = () => {
+    const val = Number(dptDraft);
+    if (Number.isFinite(val) && val >= 50) {
+      if (val !== risk.dptTarget) {
+        onUpdateRisk({ dptTarget: val });
+      }
+      setDptDraft(String(val));
+    } else {
+      setDptDraft(String(risk.dptTarget));
+    }
+  };
 
   const openLockConfirm = (locks: LockRequestItem[]) => {
     if (locks.length === 0) return;
@@ -287,7 +321,14 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                 {risk.dllEnabled ? fmtUsd(dllRemaining) : 'Disabled'}
               </span>
             </div>
-            <div className="w-full h-1.5 rounded-full bg-dark-surface overflow-hidden">
+            <div
+              role="progressbar"
+              aria-label="Daily loss headroom used"
+              aria-valuenow={Math.round(dllPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="w-full h-1.5 rounded-full bg-dark-surface overflow-hidden"
+            >
               <div
                 className={`h-full transition-all ${dllPct >= 80 ? 'bg-loss' : 'bg-brand-blue'}`}
                 style={{ width: `${dllPct}%` }}
@@ -304,7 +345,14 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
               <span className="text-dark-on-muted">Daily Profit Target</span>
               <span className="font-mono font-semibold text-profit tabular-nums">{dptPct.toFixed(0)}%</span>
             </div>
-            <div className="w-full h-1.5 rounded-full bg-dark-surface overflow-hidden">
+            <div
+              role="progressbar"
+              aria-label="Daily profit target progress"
+              aria-valuenow={Math.round(dptPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="w-full h-1.5 rounded-full bg-dark-surface overflow-hidden"
+            >
               <div className="h-full bg-profit transition-all" style={{ width: `${dptPct}%` }} />
             </div>
             <div className="flex justify-between font-mono text-[11px] text-dark-on-muted">
@@ -332,12 +380,13 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                 type="number"
                 min={50}
                 step={50}
-                value={risk.dllLimit}
+                value={dllDraft}
                 disabled={risk.intradayLocked || !risk.dllEnabled}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val) && val >= 50) {
-                    onUpdateRisk({ dllLimit: val });
+                onChange={(e) => setDllDraft(e.target.value)}
+                onBlur={commitDllDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitDllDraft();
                   }
                 }}
                 className="w-28 px-2.5 py-1 rounded bg-dark-bg border border-dark-border font-mono text-[12px] text-right disabled:opacity-45"
@@ -360,12 +409,13 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
                 type="number"
                 min={50}
                 step={50}
-                value={risk.dptTarget}
+                value={dptDraft}
                 disabled={risk.intradayLocked || !risk.dptEnabled}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val) && val >= 50) {
-                    onUpdateRisk({ dptTarget: val });
+                onChange={(e) => setDptDraft(e.target.value)}
+                onBlur={commitDptDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitDptDraft();
                   }
                 }}
                 className="w-28 px-2.5 py-1 rounded bg-dark-bg border border-dark-border font-mono text-[12px] text-right disabled:opacity-45"

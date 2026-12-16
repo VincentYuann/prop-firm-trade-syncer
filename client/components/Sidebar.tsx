@@ -1,10 +1,9 @@
+import { useEffect } from 'react';
 import type { NavTab } from '../types';
 
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  wsConnected: boolean;
-  env: 'demo' | 'live' | null;
   sessionLocked: boolean;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
@@ -13,12 +12,21 @@ interface SidebarProps {
 export function Sidebar({
   activeTab,
   onSelectTab,
-  wsConnected,
-  env,
   sessionLocked,
   mobileOpen = false,
   onCloseMobile,
 }: SidebarProps) {
+  useEffect(() => {
+    if (!mobileOpen || !onCloseMobile) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
   const navBtnClass = (tab: NavTab) =>
     `w-full flex items-center gap-2 px-2 py-2 rounded text-[12px] font-semibold tracking-[0.1px] transition-colors text-left cursor-pointer ${
       activeTab === tab
@@ -29,13 +37,28 @@ export function Sidebar({
   const sidebarContent = (
     <aside
       aria-label="Primary Sidebar"
-      className="w-[196px] shrink-0 bg-dark-sidebar border-r border-dark-border h-full flex flex-col justify-between"
+      className="w-[196px] shrink-0 bg-dark-sidebar border-r border-dark-border h-full flex flex-col"
     >
       <div className="flex flex-col">
         <div className="h-12 px-4 flex items-center justify-between gap-2 border-b border-dark-border">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded bg-brand-blue text-on-brand-blue flex items-center justify-center">
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">sync_alt</span>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M7 7h11l-3-3" />
+                <path d="M17 17H6l3 3" />
+                <circle cx="6.5" cy="7" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="17.5" cy="17" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
             </div>
             <span className="font-headline text-[15px] font-semibold text-dark-on-surface">SyncDesk</span>
           </div>
@@ -116,20 +139,6 @@ export function Sidebar({
           </button>
         </nav>
       </div>
-
-      <div className="p-4 border-t border-dark-border flex items-center justify-between">
-        <span
-          className={`inline-flex items-center gap-1.5 font-mono text-[12px] ${
-            wsConnected ? 'text-profit' : 'text-dark-on-muted'
-          }`}
-        >
-          <span
-            className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-profit' : 'bg-dark-on-muted'}`}
-            aria-hidden="true"
-          />
-          {wsConnected ? `Tradovate ${env === 'live' ? 'Live' : 'Demo'}` : 'Disconnected'}
-        </span>
-      </div>
     </aside>
   );
 
@@ -137,7 +146,12 @@ export function Sidebar({
     <>
       <div className="hidden md:flex shrink-0">{sidebarContent}</div>
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          className="fixed inset-0 z-40 flex md:hidden"
+        >
           <div
             className="fixed inset-0 bg-black/60"
             onClick={onCloseMobile}

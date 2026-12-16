@@ -10,7 +10,9 @@ export interface ResizableBottomPaneProps {
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
   children: ReactNode;
-}export function ResizableBottomPane({
+}
+
+export function ResizableBottomPane({
   ariaLabel,
   splitterLabel,
   headerLeft,
@@ -47,24 +49,56 @@ export interface ResizableBottomPaneProps {
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
     };
 
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 48 : 16;
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (isCollapsed) {
+        setCollapsed(false);
+        setHeight(minHeight);
+      } else {
+        setHeight((prev) => Math.min(maxHeight, prev + step));
+      }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!isCollapsed) {
+        const next = height - step;
+        if (next < minHeight) {
+          setCollapsed(true);
+        } else {
+          setHeight(next);
+        }
+      }
+    }
   };
 
   return (
     <>
       <div
         role="separator"
+        tabIndex={0}
         aria-orientation="horizontal"
         aria-label={splitterLabel}
+        aria-valuenow={isCollapsed ? 0 : height}
+        aria-valuemin={0}
+        aria-valuemax={maxHeight}
         onPointerDown={startResize}
+        onKeyDown={handleKeyDown}
         title={`Drag up or down to resize or minimize ${ariaLabel}`}
-        className="h-2.5 bg-dark-surface border-t border-b border-dark-border hover:bg-brand-blue/30 cursor-row-resize flex items-center justify-center select-none touch-none shrink-0"
+        className="h-2.5 bg-dark-surface border-t border-b border-dark-border hover:bg-brand-blue/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue cursor-row-resize flex items-center justify-center select-none touch-none shrink-0"
       >
         <span className="w-12 h-0.5 rounded-full bg-dark-on-muted/40" aria-hidden="true" />
       </div>

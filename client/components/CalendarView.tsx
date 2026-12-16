@@ -91,10 +91,13 @@ export function CalendarView() {
     });
   };
 
+  const selectedCurrencyList = Array.from(selectedCurrencies);
   const currencySummary =
     selectedCurrencies.size === 0 || selectedCurrencies.size === CURRENCIES.length
       ? 'All'
-      : Array.from(selectedCurrencies).join(', ');
+      : selectedCurrencyList.length <= 2
+        ? selectedCurrencyList.join(', ')
+        : `${selectedCurrencyList.slice(0, 2).join(', ')} +${selectedCurrencyList.length - 2}`;
 
   const impactSummary =
     selectedImpacts.size === 0 || selectedImpacts.size === IMPACTS.length
@@ -258,7 +261,7 @@ export function CalendarView() {
                   isToday
                     ? 'border-brand-blue/60 bg-dark-surface'
                     : isPast
-                      ? 'border-dark-border bg-dark-surface/60 opacity-75'
+                      ? 'border-dark-border bg-dark-surface/60'
                       : 'border-dark-border bg-dark-surface'
                 }`}
               >
@@ -270,7 +273,13 @@ export function CalendarView() {
                   }`}
                 >
                   <div className="flex items-center gap-2">
-                    <h3 className="font-headline text-[13px] font-semibold text-dark-on-surface">{label}</h3>
+                    <h3
+                      className={`font-headline text-[13px] font-semibold ${
+                        isPast ? 'text-dark-on-muted' : 'text-dark-on-surface'
+                      }`}
+                    >
+                      {label}
+                    </h3>
                     {isToday && (
                       <span className="px-2 py-0.5 rounded-full bg-brand-blue text-on-brand-blue text-[10px] font-semibold">
                         Today

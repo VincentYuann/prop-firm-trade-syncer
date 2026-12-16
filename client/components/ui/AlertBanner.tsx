@@ -6,7 +6,9 @@ export interface AlertBannerProps {
   actionLabel?: string;
   onAction?: () => void;
   actionDisabled?: boolean;
-}export function AlertBanner({
+}
+
+export function AlertBanner({
   children,
   actionLabel,
   onAction,

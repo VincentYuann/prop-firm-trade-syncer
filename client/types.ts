@@ -67,6 +67,18 @@ export interface RiskConfig {
   lockReason: string;
 }
 
+export interface ConnectionView {
+  key: string;
+  username: string | null;
+  env: 'demo' | 'live';
+  wsUrl: string;
+  wsConnected: boolean;
+  authConnecting: boolean;
+  expirationTime: string | null;
+  lastError: string | null;
+  accountIds: number[];
+}
+
 export interface AppState {
   connection: {
     hasToken: boolean;
@@ -80,6 +92,7 @@ export interface AppState {
     expirationTime: string | null;
     lastError: string | null;
   };
+  connections: ConnectionView[];
   accounts: AccountView[];
   positions: PositionView[];
   orders: OrderView[];
