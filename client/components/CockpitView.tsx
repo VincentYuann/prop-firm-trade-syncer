@@ -156,7 +156,7 @@ export function CockpitView({
   const activeGroup = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
   const leaderId = activeGroup?.leaderAccountId ?? null;
 
-  const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus, mask: privacyMode });
+  const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus });
 
   const totalDayPnl = state.accounts.reduce((sum, a) => sum + a.realizedPnL, 0);
   const totalBalance = state.accounts.reduce((sum, a) => sum + a.cashBalance, 0);
@@ -353,8 +353,8 @@ export function CockpitView({
           <button
             type="button"
             onClick={() => setPrivacyMode((p) => !p)}
-            aria-label="Toggle balance privacy"
-            title="Toggle balance privacy"
+            aria-label="Toggle account ID privacy"
+            title="Toggle account ID privacy"
             className="w-7 h-7 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high flex items-center justify-center text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
           >
             <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
