@@ -86,11 +86,40 @@ export interface TradovatePropsEvent {
   entity: Record<string, unknown>;
 }
 
+export interface TradovateCashBalance {
+  id?: number;
+  accountId: number;
+  amount?: number;
+  realizedPnL?: number;
+  weekRealizedPnL?: number;
+}
+
+export interface TradovateAutoLiq {
+  id?: number;
+  accountId?: number;
+  trailingMaxDrawdown?: number;
+  trailingMaxDrawdownLimit?: number;
+  trailingMaxDrawdownMode?: string;
+  dailyLossAutoLiq?: number;
+  dailyProfitAutoLiq?: number;
+}
+
+export interface TradovateRiskStatus {
+  id?: number;
+  accountId: number;
+  adminAlert?: boolean;
+  liquidateOnly?: boolean;
+  status?: string;
+}
+
 export interface SyncSnapshotData {
   accounts?: TradovateAccount[];
   orders?: TradovateOrder[];
   orderVersions?: TradovateOrderVersion[];
   positions?: TradovatePosition[];
   contracts?: TradovateContract[];
+  cashBalances?: TradovateCashBalance[];
+  userAccountAutoLiqs?: TradovateAutoLiq[];
+  accountRiskStatuses?: TradovateRiskStatus[];
 }
 

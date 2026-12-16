@@ -1,3 +1,5 @@
 node_modules/
 .session/
 .token.json
+.ui-config.json
+dist/

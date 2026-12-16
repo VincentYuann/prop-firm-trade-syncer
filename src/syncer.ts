@@ -46,7 +46,6 @@ export class TradeSyncer {
   private readonly execFilledQty = new Map<number, number>();
   private readonly mirrored = new Map<number, MirroredOrderState>();
   private readonly orderQueues = new Map<number, Promise<void>>();
-  private readonly eventReceivedAt = new Map<number, number>();
 
   private readonly masterPositions = new Map<number, number>();
   private readonly followerPositions = new Map<number, number>();
@@ -186,12 +185,10 @@ export class TradeSyncer {
   }
 
   private enqueueOrder(masterOrderId: number): void {
-    if (!this.eventReceivedAt.has(masterOrderId)) {
-      this.eventReceivedAt.set(masterOrderId, performance.now());
-    }
+    const enqueuedAt = performance.now();
     const prev = this.orderQueues.get(masterOrderId) ?? Promise.resolve();
     const next = prev
-      .then(() => this.processMasterOrder(masterOrderId))
+      .then(() => this.processMasterOrder(masterOrderId, enqueuedAt))
       .catch((err) => {
         console.error(
           `[sync] Error processing master order ${masterOrderId}:`,
@@ -212,7 +209,7 @@ export class TradeSyncer {
     return null;
   }
 
-  private async processMasterOrder(masterOrderId: number): Promise<void> {
+  private async processMasterOrder(masterOrderId: number, receivedAt: number): Promise<void> {
     if (this.baselineOrderIds.has(masterOrderId)) return;
 
     const order = this.orders.get(masterOrderId);
@@ -257,13 +254,17 @@ export class TradeSyncer {
       const delta = targetFilled - state.filledCopiedQty;
       if (delta <= 0) return;
 
-      await this.placeFollowerOrder(state, {
-        action: order.action,
-        symbol,
-        orderQty: delta,
-        orderType: 'Market',
-        timeInForce: 'Day',
-      });
+      await this.placeFollowerOrder(
+        state,
+        {
+          action: order.action,
+          symbol,
+          orderQty: delta,
+          orderType: 'Market',
+          timeInForce: 'Day',
+        },
+        receivedAt,
+      );
       state.filledCopiedQty += delta;
       return;
     }
@@ -274,15 +275,19 @@ export class TradeSyncer {
       const targetQty = Math.max(1, Math.round(orderQty * this.ratio));
 
       if (!state.followerOrderId) {
-        await this.placeFollowerOrder(state, {
-          action: order.action,
-          symbol,
-          orderQty: targetQty,
-          orderType,
-          price,
-          stopPrice,
-          timeInForce,
-        });
+        await this.placeFollowerOrder(
+          state,
+          {
+            action: order.action,
+            symbol,
+            orderQty: targetQty,
+            orderType,
+            price,
+            stopPrice,
+            timeInForce,
+          },
+          receivedAt,
+        );
         return;
       }
 
@@ -296,14 +301,18 @@ export class TradeSyncer {
         prev.timeInForce !== timeInForce;
 
       if (changed) {
-        await this.modifyFollowerOrder(state, {
-          orderId: state.followerOrderId,
-          orderQty: targetQty,
-          orderType,
-          price,
-          stopPrice,
-          timeInForce,
-        });
+        await this.modifyFollowerOrder(
+          state,
+          {
+            orderId: state.followerOrderId,
+            orderQty: targetQty,
+            orderType,
+            price,
+            stopPrice,
+            timeInForce,
+          },
+          receivedAt,
+        );
       }
       return;
     }
@@ -314,7 +323,7 @@ export class TradeSyncer {
       state.followerOrderId &&
       !state.canceled
     ) {
-      await this.cancelFollowerOrder(state);
+      await this.cancelFollowerOrder(state, receivedAt);
     }
   }
 
@@ -329,6 +338,7 @@ export class TradeSyncer {
       stopPrice?: number;
       timeInForce: TimeInForce;
     },
+    receivedAt: number,
   ): Promise<void> {
     const payload: Record<string, unknown> = {
       accountSpec: this.config.followerAccountName,
@@ -351,8 +361,6 @@ export class TradeSyncer {
     }
 
     const sendStartedAt = performance.now();
-    const receivedAt = this.eventReceivedAt.get(state.masterOrderId) ?? sendStartedAt;
-    this.eventReceivedAt.delete(state.masterOrderId);
 
     const res = await this.client.request<{ orderId?: number; failureReason?: string; failureText?: string }>(
       'order/placeorder',
@@ -385,6 +393,7 @@ export class TradeSyncer {
       stopPrice?: number;
       timeInForce: TimeInForce;
     },
+    receivedAt: number,
   ): Promise<void> {
     const payload: Record<string, unknown> = {
       orderId: params.orderId,
@@ -403,8 +412,6 @@ export class TradeSyncer {
     }
 
     const sendStartedAt = performance.now();
-    const receivedAt = this.eventReceivedAt.get(state.masterOrderId) ?? sendStartedAt;
-    this.eventReceivedAt.delete(state.masterOrderId);
 
     const res = await this.client.request<{ failureReason?: string; failureText?: string }>(
       'order/modifyorder',
@@ -424,7 +431,7 @@ export class TradeSyncer {
     );
   }
 
-  private async cancelFollowerOrder(state: MirroredOrderState): Promise<void> {
+  private async cancelFollowerOrder(state: MirroredOrderState, receivedAt: number): Promise<void> {
     const payload = {
       orderId: state.followerOrderId,
       isAutomated: true,
@@ -437,8 +444,6 @@ export class TradeSyncer {
     }
 
     const sendStartedAt = performance.now();
-    const receivedAt = this.eventReceivedAt.get(state.masterOrderId) ?? sendStartedAt;
-    this.eventReceivedAt.delete(state.masterOrderId);
 
     await this.client.request('order/cancelorder', payload);
     const doneAt = performance.now();

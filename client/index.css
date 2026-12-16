@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@theme {
+  --color-dark-bg: #0E0F12;
+  --color-dark-sidebar: #121317;
+  --color-dark-surface: #16181D;
+  --color-dark-surface-high: #1E2028;
+  --color-dark-border: #262932;
+  --color-dark-on-surface: #F4F4F5;
+  --color-dark-on-muted: #A1A1AA;
+  --color-brand-blue: #2563EB;
+  --color-brand-blue-hover: #1D4ED8;
+  --color-on-brand-blue: #FFFFFF;
+  --color-profit: #4ADE80;
+  --color-profit-bg: #14532D;
+  --color-on-profit-bg: #BBF7D0;
+  --color-loss: #F87171;
+  --color-flatten-red: #DC2626;
+  --color-flatten-red-hover: #B91C1C;
+  --color-on-flatten-red: #FFFFFF;
+  --color-master-gold: #FACC15;
+
+  --font-headline: "Public Sans", sans-serif;
+  --font-body: "Manrope", sans-serif;
+  --font-label: "Manrope", sans-serif;
+  --font-mono: "Geist Mono", monospace;
+}
+
+:root {
+  color-scheme: dark;
+  scrollbar-color: #262932 #0E0F12;
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.7);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
