@@ -23,6 +23,7 @@ export interface SyncerConfig {
 
 interface MirroredOrderState {
   masterOrderId: number;
+  contractId?: number;
   followerOrderId?: number;
   filledCopiedQty: number;
   canceled: boolean;
@@ -44,6 +45,7 @@ export class TradeSyncer {
   private readonly contractNames = new Map<number, string>();
   private readonly baselineOrderIds = new Set<number>();
   private readonly orders = new Map<number, TradovateOrder>();
+  private readonly followerOrders = new Map<number, TradovateOrder>();
   private readonly orderVersions = new Map<number, TradovateOrderVersion>();
   private readonly execFilledQty = new Map<number, number>();
   private readonly mirrored = new Map<number, MirroredOrderState>();
@@ -97,6 +99,9 @@ export class TradeSyncer {
     }
     for (const o of snapshot.orders ?? []) {
       this.orders.set(o.id, o);
+      if (o.accountId === this.config.followerAccountId) {
+        this.followerOrders.set(o.id, o);
+      }
       if (!this.mirrored.has(o.id)) {
         this.baselineOrderIds.add(o.id);
       }
@@ -159,7 +164,19 @@ export class TradeSyncer {
       if (!incoming?.id) return;
       const prev = this.orders.get(incoming.id);
       const merged: TradovateOrder = { ...prev, ...incoming };
+      if (event.eventType === 'Deleted') {
+        merged.ordStatus = 'Canceled';
+      }
       this.orders.set(incoming.id, merged);
+
+      if (merged.accountId === this.config.followerAccountId) {
+        if (event.eventType === 'Deleted') {
+          this.followerOrders.delete(incoming.id);
+        } else {
+          this.followerOrders.set(incoming.id, merged);
+        }
+        return;
+      }
 
       if (merged.accountId === this.config.masterAccountId) {
         this.enqueueOrder(merged.id);
@@ -249,10 +266,13 @@ export class TradeSyncer {
     if (!state) {
       state = {
         masterOrderId,
+        contractId: order.contractId,
         filledCopiedQty: 0,
         canceled: false,
       };
       this.mirrored.set(masterOrderId, state);
+    } else if (!state.contractId) {
+      state.contractId = order.contractId;
     }
 
     const symbol = await this.resolveSymbol(order.contractId);
@@ -337,7 +357,11 @@ export class TradeSyncer {
     }
 
     if (
-      (ordStatus === 'Canceled' || ordStatus === 'Expired' || ordStatus === 'Rejected') &&
+      (ordStatus === 'Canceled' ||
+        ordStatus === 'Completed' ||
+        ordStatus === 'Expired' ||
+        ordStatus === 'Rejected' ||
+        ordStatus === 'DoneForDay') &&
       state.followerOrderId &&
       !state.canceled
     ) {
@@ -517,17 +541,73 @@ export class TradeSyncer {
       this.failsafeTimers.delete(contractId);
       const masterNet = this.masterPositions.get(contractId) ?? 0;
       const followerNet = this.followerPositions.get(contractId) ?? 0;
-      if (masterNet !== 0 || followerNet === 0) return;
+      if (masterNet !== 0) return;
 
-      void this.liquidateFollower(contractId, followerNet).catch((err) => {
+      void this.cleanupFollowerWhenMasterFlat(contractId, followerNet).catch((err) => {
         console.error(
-          `[failsafe] Liquidation error for ${this.config.followerAccountName}:`,
+          `[failsafe] Cleanup error for ${this.config.followerAccountName}:`,
           err instanceof Error ? err.message : String(err),
         );
       });
     }, this.failsafeDelayMs);
 
     this.failsafeTimers.set(contractId, timer);
+  }
+
+  private async cleanupFollowerWhenMasterFlat(contractId: number, followerNet: number): Promise<void> {
+    if (followerNet !== 0) {
+      await this.liquidateFollower(contractId, followerNet);
+    }
+
+    const masterHasWorkingOrders = Array.from(this.orders.values()).some(
+      (o) =>
+        o.accountId === this.config.masterAccountId &&
+        o.contractId === contractId &&
+        !this.baselineOrderIds.has(o.id) &&
+        (o.ordStatus === 'Working' || o.ordStatus === 'Accepted' || o.ordStatus === 'PendingNew'),
+    );
+
+    if (masterHasWorkingOrders) return;
+
+    // Cancel any orphaned mirrored working orders on the follower for this contract
+    const canceledIds = new Set<number>();
+    for (const state of this.mirrored.values()) {
+      if (!state.followerOrderId || state.canceled) continue;
+      if (state.contractId !== contractId) continue;
+      const fOrder = this.followerOrders.get(state.followerOrderId);
+      const fStatus = fOrder?.ordStatus;
+      if (fStatus === 'Filled' || fStatus === 'Canceled' || fStatus === 'Completed' || fStatus === 'Expired' || fStatus === 'Rejected') {
+        continue;
+      }
+      canceledIds.add(state.followerOrderId);
+      await this.cancelFollowerOrder(state, performance.now()).catch((err) => {
+        console.warn(
+          `[failsafe] Could not cancel orphaned followerOrder=${state.followerOrderId}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+    }
+
+    // Also cancel any remaining working follower orders on this contract not in mirrored map
+    for (const fOrder of this.followerOrders.values()) {
+      if (fOrder.contractId !== contractId || canceledIds.has(fOrder.id)) continue;
+      if (fOrder.ordStatus !== 'Working' && fOrder.ordStatus !== 'Accepted') continue;
+      if (this.dryRun) {
+        console.log(`[dry-run] [failsafe] order/cancelorder orphaned followerOrder=${fOrder.id}`);
+        continue;
+      }
+      await this.client
+        .request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
+          orderId: fOrder.id,
+          isAutomated: true,
+        })
+        .catch((err) => {
+          console.warn(
+            `[failsafe] Could not cancel followerOrder=${fOrder.id}:`,
+            err instanceof Error ? err.message : String(err),
+          );
+        });
+    }
   }
 
   private async liquidateFollower(contractId: number, followerNet: number): Promise<void> {

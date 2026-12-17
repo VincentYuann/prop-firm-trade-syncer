@@ -446,4 +446,74 @@ describe('TradeSyncer (Design A)', () => {
 
     syncer.stop();
   });
+
+  it('cancels orphaned follower TP/SL orders when Master exits to flat even if Follower is already flat', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, { ...baseConfig, failsafeDelayMs: 25 });
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH6' }],
+      orders: [],
+      positions: [
+        { id: 1, accountId: 100, contractId: 555, netPos: -1 },
+        { id: 2, accountId: 200, contractId: 555, netPos: -1 },
+      ],
+    });
+
+    // Master places TP (Buy Limit) and SL (Buy Stop)
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 70, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working', orderType: 'Limit', orderQty: 1, price: 27300 },
+    });
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 71, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working', orderType: 'Stop', orderQty: 1, stopPrice: 27500 },
+    });
+
+    await flush();
+    expect(client.sent).toHaveLength(2);
+    const followerTpId = syncer.getMirroredState(70)?.followerOrderId;
+    const followerSlId = syncer.getMirroredState(71)?.followerOrderId;
+    expect(followerTpId).toBe(9001);
+    expect(followerSlId).toBe(9002);
+
+    // Master exits via Market Buy and both positions go flat; Master TP/SL silently disappear/complete
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: { id: 72, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Filled', orderType: 'Market', orderQty: 1, cumQty: 1 },
+    });
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Updated',
+      entity: { id: 70, accountId: 100, contractId: 555, ordStatus: 'Completed' },
+    });
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Deleted',
+      entity: { id: 71, accountId: 100, contractId: 555 },
+    });
+    client.emit('props', {
+      entityType: 'position',
+      eventType: 'Updated',
+      entity: { id: 2, accountId: 200, contractId: 555, netPos: 0 },
+    });
+    client.emit('props', {
+      entityType: 'position',
+      eventType: 'Updated',
+      entity: { id: 1, accountId: 100, contractId: 555, netPos: 0 },
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    const cancelCalls = client.sent.filter((s) => s.endpoint === 'order/cancelorder');
+    const canceledOrderIds = cancelCalls.map((c) => c.body.orderId).sort();
+    expect(canceledOrderIds).toEqual([9001, 9002]);
+    expect(syncer.getMirroredState(70)?.canceled).toBe(true);
+    expect(syncer.getMirroredState(71)?.canceled).toBe(true);
+
+    syncer.stop();
+  });
 });
