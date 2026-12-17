@@ -165,7 +165,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
     <div className="p-6 max-w-5xl flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-headline text-[18px] font-semibold">Risk Management &amp; Account Lockouts</h2>
+          <h1 className="font-headline text-[24px] leading-[30px] tracking-[-0.4px] font-semibold">Risk Management &amp; Account Lockouts</h1>
           <p className="text-[13px] text-dark-on-muted">
             Lock individual accounts from trade copying, or set automatic daily loss and profit rules.
           </p>
@@ -184,7 +184,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
       <section className="rounded-md bg-dark-surface border border-dark-border overflow-hidden">
         <div className="px-4 py-3 border-b border-dark-border flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-headline text-[15px] font-semibold">Choose which accounts to lock</h3>
+            <h2 className="font-headline text-[15px] font-semibold">Choose which accounts to lock</h2>
             <p className="text-[12px] text-dark-on-muted">
               Sends Tradovate&apos;s server-side lockout: flattens open positions and blocks all orders until expired.
             </p>
@@ -305,20 +305,20 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
       <section className="rounded-md bg-dark-surface border border-dark-border p-4 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-headline text-[15px] font-semibold">Automatic Lockout Rules</h3>
+            <h2 className="font-headline text-[15px] font-semibold">Automatic Lockout Rules</h2>
             <p className="text-[12px] text-dark-on-muted">
               Evaluated against your active Leader ({leader ? leader.nickname || leader.name : 'none'}).
             </p>
           </div>
           {risk.intradayLocked && (
-            <span className="px-2.5 py-0.5 rounded bg-master-gold/15 border border-master-gold/40 text-master-gold text-[11px] font-semibold">
+            <span className="px-2.5 py-0.5 rounded bg-master-gold/15 border border-master-gold/40 text-master-gold text-[12px] font-semibold">
               Rules locked until 17:00 CT
             </span>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="p-3 rounded bg-dark-bg border border-dark-border flex flex-col gap-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 py-3 border-y border-dark-border">
+          <div className="flex flex-col gap-1.5">
             <div className="flex justify-between text-[12px]">
               <span className="text-dark-on-muted">Daily Loss Headroom</span>
               <span className="font-mono font-semibold tabular-nums">
@@ -331,7 +331,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
               aria-valuenow={Math.round(dllPct)}
               aria-valuemin={0}
               aria-valuemax={100}
-              className="w-full h-1.5 rounded-full bg-dark-surface overflow-hidden"
+              className="w-full h-1.5 rounded-full bg-dark-surface-high overflow-hidden"
             >
               <div
                 className={`h-full transition-all ${dllPct >= 80 ? 'bg-loss' : 'bg-brand-blue'}`}
@@ -344,7 +344,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
             </div>
           </div>
 
-          <div className="p-3 rounded bg-dark-bg border border-dark-border flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5">
             <div className="flex justify-between text-[12px]">
               <span className="text-dark-on-muted">Daily Profit Target</span>
               <span className="font-mono font-semibold text-profit tabular-nums">{dptPct.toFixed(0)}%</span>
@@ -355,7 +355,7 @@ export function RiskView({ state, onUpdateRisk, onLockAccounts, onToggleFailsafe
               aria-valuenow={Math.round(dptPct)}
               aria-valuemin={0}
               aria-valuemax={100}
-              className="w-full h-1.5 rounded-full bg-dark-surface overflow-hidden"
+              className="w-full h-1.5 rounded-full bg-dark-surface-high overflow-hidden"
             >
               <div className="h-full bg-profit transition-all" style={{ width: `${dptPct}%` }} />
             </div>

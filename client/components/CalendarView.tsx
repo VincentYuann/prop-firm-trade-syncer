@@ -118,7 +118,7 @@ export function CalendarView() {
     <div className="p-6 max-w-5xl flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-headline text-[18px] font-semibold">Economic Calendar</h2>
+          <h1 className="font-headline text-[24px] leading-[30px] tracking-[-0.4px] font-semibold">Economic Calendar</h1>
           <p className="text-[13px] text-dark-on-muted">
             This week&apos;s ForexFactory releases grouped by day.
           </p>
@@ -246,15 +246,15 @@ export function CalendarView() {
                   }`}
                 >
                   <div className="flex items-center gap-2">
-                    <h3
-                      className={`font-headline text-[13px] font-semibold ${
+                    <h2
+                      className={`font-headline text-[15px] leading-[22px] font-semibold ${
                         isPast ? 'text-dark-on-muted' : 'text-dark-on-surface'
                       }`}
                     >
                       {label}
-                    </h3>
+                    </h2>
                     {isToday && (
-                      <span className="px-2 py-0.5 rounded-full bg-brand-blue text-on-brand-blue text-[10px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-full bg-brand-blue text-on-brand-blue text-[11px] font-semibold">
                         Today
                       </span>
                     )}

@@ -48,7 +48,7 @@ export function ConnectionsView({
         <div className="w-full flex flex-col gap-5">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <h2 className="font-headline text-[18px] font-semibold">Connections</h2>
+              <h1 className="font-headline text-[24px] leading-[30px] tracking-[-0.4px] font-semibold">Connections</h1>
               <p className="text-[13px] text-dark-on-muted">
                 Each Tradovate login streams its sub-accounts over a dedicated WebSocket.
               </p>
@@ -115,7 +115,7 @@ export function ConnectionsView({
                   >
                     <div className="px-4 py-2.5 flex items-center justify-between gap-2 border-b border-dark-border">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-7 h-7 rounded bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
+                        <div className="w-8 h-8 p-1.5 rounded bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
                           <span
                             className={`material-symbols-outlined text-[15px] ${
                               conn.wsConnected ? 'text-profit' : 'text-dark-on-muted'
@@ -127,14 +127,14 @@ export function ConnectionsView({
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <h3 className="font-mono text-[14px] font-semibold text-dark-on-surface truncate">
+                            <h2 className="font-headline text-[15px] font-semibold text-dark-on-surface truncate">
                               {conn.username ?? 'Tradovate Session'}
-                            </h3>
-                            <span className="px-1.5 py-0.5 rounded bg-dark-surface-high border border-dark-border font-mono text-[10px] uppercase text-dark-on-muted">
+                            </h2>
+                            <span className="px-1.5 py-0.5 rounded bg-dark-surface-high border border-dark-border text-[11px] font-semibold uppercase text-dark-on-muted">
                               {conn.env}
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
                                 conn.wsConnected
                                   ? 'bg-profit-bg/50 text-on-profit-bg'
                                   : 'bg-dark-surface-high text-dark-on-muted'
@@ -182,7 +182,7 @@ export function ConnectionsView({
                       </div>
                     </div>
 
-                    <div className="px-4 py-1.5 bg-dark-bg/50 border-b border-dark-border flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-dark-on-muted">
+                    <div className="px-4 py-1.5 bg-dark-bg/50 border-b border-dark-border flex flex-wrap items-center justify-between gap-2 text-[12px] text-dark-on-muted">
                       <span>{getClusterLabel(conn.wsUrl)}</span>
                       <span className="tabular-nums">Expires {formatExpiry(conn.expirationTime)}</span>
                     </div>
@@ -240,22 +240,22 @@ export function ConnectionsView({
         minHeight={110}
         maxHeight={520}
         headerLeft={
-          <h3 className="font-headline text-[13px] font-semibold text-dark-on-surface">
+          <h2 className="font-headline text-[15px] font-semibold text-dark-on-surface">
             Connection &amp; Sync Log ({logs.length})
-          </h3>
+          </h2>
         }
       >
         <div
           role="log"
           aria-live="polite"
-          className="flex-1 overflow-y-auto px-6 py-2.5 font-mono text-[12px] flex flex-col gap-1"
+          className="flex-1 overflow-y-auto px-6 py-2.5 text-[12px] flex flex-col gap-1"
         >
           {logs.length === 0 ? (
             <span className="text-dark-on-muted">No events recorded yet.</span>
           ) : (
             logs.map((entry, idx) => (
               <div key={`${entry.time}-${idx}`} className="flex gap-3">
-                <span className="text-dark-on-muted shrink-0 tabular-nums">{entry.time}</span>
+                <span className="font-mono text-dark-on-muted shrink-0 tabular-nums">{entry.time}</span>
                 <span className="text-dark-on-surface">{entry.message}</span>
               </div>
             ))

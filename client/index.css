@@ -45,7 +45,7 @@
   --color-profit-bg: #DCFCE7;
   --color-on-profit-bg: #166534;
   --color-loss: #DC2626;
-  --color-master-gold: #CA8A04;
+  --color-master-gold: #92400E;
 }
 
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {

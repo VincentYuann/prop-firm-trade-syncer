@@ -183,9 +183,15 @@ export function App() {
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">menu</span>
             </button>
             <span className="text-[13px] text-dark-on-muted hidden md:inline">/</span>
-            <h1 className="font-headline text-[15px] font-semibold text-dark-on-surface truncate">
-              {TAB_LABELS[activeTab]}
-            </h1>
+            {activeTab === 'cockpit' ? (
+              <h1 className="font-headline text-[15px] font-semibold text-dark-on-surface truncate">
+                {TAB_LABELS[activeTab]}
+              </h1>
+            ) : (
+              <span className="font-headline text-[15px] font-semibold text-dark-on-surface truncate">
+                {TAB_LABELS[activeTab]}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">

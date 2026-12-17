@@ -6,17 +6,23 @@ Local Master → Follower trade copier and risk cockpit for Tradovate accounts (
 
 ## Quick Start
 
-### Option 1: Double-click launcher (Windows)
-Double-click **`start.bat`** in the project folder. It installs dependencies if needed, starts the backend + UI, and opens `http://localhost:5173`.
-
-### Option 2: 1-line terminal command
-```powershell
+### Universal (Windows / macOS / Linux)
+```bash
 npm start
 ```
 Then open `http://localhost:5173`, go to **Connections → Connect Tradovate**, sign in once in the Chrome/Edge window, and switch to **Cockpit**.
 
-### Option 3: Auto-launch on weekday mornings (Windows)
-`morning-launch.ps1` checks on weekday mornings (9:30 AM – 11:30 AM) whether port `5173` is already listening; if not, it launches `start.bat` and shows a Windows notification. Run this once in PowerShell from the repo folder to register it with Windows Task Scheduler (works even when no editor is open):
+### Windows Double-Click Launcher
+Double-click **`start.bat`** *(Windows only)* in the project folder. It installs dependencies if needed, starts the backend + UI, and opens `http://localhost:5173`.
+
+## Automation (Windows)
+
+The repo includes two Windows-only automation helpers (these do not affect macOS or Linux users):
+
+- **`start.bat`** *(Windows)* — One-click launcher that installs missing dependencies, starts the app, and opens the browser.
+- **`morning-launch.ps1`** *(Windows)* — Weekday morning auto-launcher (9:30 AM – 11:30 AM). Checks if port `5173` is already listening; if not, launches `start.bat` and shows a Windows notification.
+
+To register `morning-launch.ps1` with **Windows Task Scheduler** (runs automatically even when no editor is open), run this once in PowerShell from the repo folder:
 ```powershell
 $script = Join-Path (Get-Location) "morning-launch.ps1"
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`""

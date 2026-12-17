@@ -54,10 +54,10 @@ function RatioCombobox({ accountName, value, onChange }: RatioComboboxProps) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
-        <div className="inline-flex items-center h-6 rounded bg-dark-surface border border-dark-border hover:border-dark-on-muted/40 focus-within:border-brand-blue transition-colors">
+        <div className="inline-flex items-center py-1 rounded bg-dark-surface border border-dark-border hover:border-dark-on-muted/40 focus-within:border-brand-blue transition-colors">
           <div
             onClick={() => inputRef.current?.focus()}
-            className="inline-flex items-center pl-2 pr-1 h-full cursor-text"
+            className="inline-flex items-center pl-2 pr-1 cursor-text"
           >
             <input
               ref={inputRef}
@@ -83,7 +83,7 @@ function RatioCombobox({ accountName, value, onChange }: RatioComboboxProps) {
             <button
               type="button"
               aria-label={`Ratio presets for ${accountName}`}
-              className="pl-1 pr-1.5 h-full inline-flex items-center text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
+              className="pl-1 pr-1.5 inline-flex items-center text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
             >
               <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                 expand_more
@@ -103,8 +103,10 @@ function RatioCombobox({ accountName, value, onChange }: RatioComboboxProps) {
               setOpen(false);
               if (preset !== value) void onChange(preset);
             }}
-            className={`px-2 py-1 rounded-sm text-left font-mono text-[12px] hover:bg-dark-surface-high cursor-pointer ${
-              preset === value ? 'text-brand-blue font-semibold' : 'text-dark-on-surface'
+            className={`px-2 py-1 rounded-sm text-left font-mono text-[12px] cursor-pointer ${
+              preset === value
+                ? 'bg-brand-blue text-on-brand-blue font-semibold'
+                : 'text-dark-on-surface hover:bg-dark-surface-high'
             }`}
           >
             {preset}x
@@ -297,7 +299,7 @@ export function CockpitView({
               Test (Dry-Run)
             </button>
           </div>
-          <span className="text-[11px] text-dark-on-muted hidden md:inline">
+          <span className="text-[12px] text-dark-on-muted hidden md:inline">
             {state.dryRun ? 'Log only — no orders sent to followers' : 'Sending real orders to followers'}
           </span>
 
@@ -425,7 +427,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface">
+                    <td className="px-3 py-2 text-[12px] font-medium text-dark-on-surface">
                       {editingAccountId === acc.id ? (
                         <form
                           className="inline-flex items-center gap-1.5"
@@ -482,7 +484,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface align-top">
+                    <td className="px-3 py-2 text-[12px] text-dark-on-surface align-top">
                       {openPositions.length === 0 ? (
                         '-'
                       ) : (
@@ -494,7 +496,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] align-top">
+                    <td className="px-3 py-2 text-[12px] font-semibold align-top">
                       {openPositions.length === 0 ? (
                         <span className="text-dark-on-muted">-</span>
                       ) : (
@@ -649,7 +651,7 @@ export function CockpitView({
                   <tr key={o.id} className="hover:bg-dark-surface-high">
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-muted tabular-nums">{timeLabel}</td>
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-muted">{o.id}</td>
-                    <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-surface">
+                    <td className="px-4 py-1.5 text-[12px] text-dark-on-surface">
                       {accountNameById.get(o.accountId) ?? o.accountId}
                     </td>
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-surface">{o.contractName}</td>
@@ -794,7 +796,7 @@ export function CockpitView({
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-[13px] font-semibold truncate">{g.name}</span>
                   {isActive && (
-                    <span className="px-1.5 py-0.5 rounded bg-brand-blue text-on-brand-blue text-[10px] font-semibold">
+                    <span className="px-1.5 py-0.5 rounded bg-brand-blue text-on-brand-blue text-[11px] font-semibold">
                       Active
                     </span>
                   )}
