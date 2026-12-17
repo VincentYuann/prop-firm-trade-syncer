@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { TradeSyncer } from '../src/syncer.js';
-import type { ITradovateClient } from '../src/ws-client.js';
+import { TradeSyncer } from '../src/tradovate/syncer.js';
+import type { ITradovateClient } from '../src/tradovate/ws-client.js';
 
 interface SentCall {
   endpoint: string;

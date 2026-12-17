@@ -1,6 +1,13 @@
 node_modules/
+data/
+dist/
+.impeccable/
 .session/
 .token.json
 .ui-config.json
-dist/
-.impeccable/
+.analytics.json
+.credentials.json
+*.db
+*.db-wal
+*.db-shm
+*.bak

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { maskToken } from './auth.js';
-import type { SyncSnapshotData, TradovateContract, TradovatePropsEvent } from './types.js';
+import type { SyncSnapshotData, TradovateContract, TradovatePropsEvent } from '../types.js';
 
 export interface ITradovateClient extends EventEmitter {
   request<T = Record<string, unknown>>(endpoint: string, body?: unknown): Promise<T>;

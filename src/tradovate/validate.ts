@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import WebSocket from 'ws';
 import { getRestBaseUrl, getWsUrl, maskToken } from './auth.js';
-import type { SavedTokenFile, TradovateAccount, TradovateEnv } from './types.js';
+import type { SavedTokenFile, TradovateAccount, TradovateEnv } from '../types.js';
 
 interface RenewResponse {
   accessToken?: string;

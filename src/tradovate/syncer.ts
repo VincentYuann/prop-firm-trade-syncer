@@ -7,7 +7,7 @@ import type {
   TradovateOrderVersion,
   TradovatePosition,
   TradovatePropsEvent,
-} from './types.js';
+} from '../types.js';
 import type { ITradovateClient } from './ws-client.js';
 
 export interface SyncerConfig {
