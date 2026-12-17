@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { AppState } from '../types';
 import { fmtUsd } from '../utils/format';
 import { AlertBanner } from './ui/AlertBanner';
@@ -8,8 +9,10 @@ interface ConnectionsViewProps {
   state: AppState;
   onAddConnection: () => Promise<boolean> | void;
   onRefreshAll: () => Promise<boolean> | void;
-  onRefreshConnection: (connectionKey: string) => Promise<boolean> | void;
+  onRefreshConnection: (connectionKey: string, forceBrowser?: boolean) => Promise<boolean> | void;
   onRemoveConnection: (connectionKey: string) => Promise<boolean> | void;
+  onSaveCredentials: (connectionKey: string, username: string, password: string) => Promise<boolean> | void;
+  onClearCredentials: (connectionKey: string) => Promise<boolean> | void;
 }
 
 function getClusterLabel(wsUrl: string | null): string {
@@ -39,8 +42,13 @@ export function ConnectionsView({
   onRefreshAll,
   onRefreshConnection,
   onRemoveConnection,
+  onSaveCredentials,
+  onClearCredentials,
 }: ConnectionsViewProps) {
   const { connection, connections, accounts, logs } = state;
+  const [editingCredKey, setEditingCredKey] = useState<string | null>(null);
+  const [credUser, setCredUser] = useState('');
+  const [credPass, setCredPass] = useState('');
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
@@ -156,6 +164,31 @@ export function ConnectionsView({
                         <Button
                           variant="secondary"
                           size="xs"
+                          onClick={() => {
+                            if (editingCredKey === conn.key) {
+                              setEditingCredKey(null);
+                            } else {
+                              setEditingCredKey(conn.key);
+                              setCredUser(conn.username ?? '');
+                              setCredPass('');
+                            }
+                          }}
+                          className={conn.hasSavedCredentials ? 'border-profit/50 text-profit' : ''}
+                          title={
+                            conn.hasSavedCredentials
+                              ? 'Auto-login credentials saved (click to update or clear)'
+                              : 'Save credentials for auto-login on token expiry'
+                          }
+                          aria-label="Configure auto-login credentials"
+                        >
+                          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                            key
+                          </span>
+                          <span>{conn.hasSavedCredentials ? 'Auto' : 'Key'}</span>
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
                           disabled={conn.authConnecting}
                           aria-busy={conn.authConnecting}
                           onClick={() => void onRefreshConnection(conn.key)}
@@ -186,6 +219,90 @@ export function ConnectionsView({
                       <span>{getClusterLabel(conn.wsUrl)}</span>
                       <span className="tabular-nums">Expires {formatExpiry(conn.expirationTime)}</span>
                     </div>
+
+                    {editingCredKey === conn.key && (
+                      <form
+                        className="p-3 border-b border-dark-border bg-dark-bg flex flex-col gap-2"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!credUser.trim() || !credPass) return;
+                          const ok = await onSaveCredentials(conn.key, credUser.trim(), credPass);
+                          if (ok !== false) {
+                            setEditingCredKey(null);
+                            setCredPass('');
+                          }
+                        }}
+                      >
+                        <div className="text-[12px] text-dark-on-muted">
+                          Saved locally in <code className="font-mono text-dark-on-surface">.credentials.json</code> for automatic re-login when your token expires.
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            required
+                            value={credUser}
+                            onChange={(e) => setCredUser(e.target.value)}
+                            placeholder="Tradovate username"
+                            aria-label="Tradovate username"
+                            className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px] text-dark-on-surface"
+                          />
+                          <input
+                            type="password"
+                            required
+                            value={credPass}
+                            onChange={(e) => setCredPass(e.target.value)}
+                            placeholder="Tradovate password"
+                            aria-label="Tradovate password"
+                            className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px] text-dark-on-surface"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {conn.hasSavedCredentials && (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="xs"
+                                  disabled={conn.authConnecting}
+                                  onClick={() => {
+                                    setEditingCredKey(null);
+                                    void onRefreshConnection(conn.key, true);
+                                  }}
+                                >
+                                  Test Auto-Login
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  className="text-loss hover:text-loss"
+                                  onClick={async () => {
+                                    await onClearCredentials(conn.key);
+                                    setEditingCredKey(null);
+                                  }}
+                                >
+                                  Clear saved
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => setEditingCredKey(null)}
+                            >
+                              Cancel
+                            </Button>
+                            <Button type="submit" variant="primary" size="xs">
+                              Save Auto-Login
+                            </Button>
+                          </div>
+                        </div>
+                      </form>
+                    )}
 
                     {conn.lastError && (
                       <div className="p-3 border-b border-dark-border bg-dark-bg">
