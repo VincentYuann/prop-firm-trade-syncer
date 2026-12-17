@@ -378,7 +378,7 @@ export function CockpitView({
         <table className="w-full min-w-[820px] text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-dark-surface border-b border-dark-border">
             <tr>
-              <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Follow</th>
+              <th scope="col" className="pl-6 pr-3 py-2 text-[12px] font-semibold text-dark-on-muted">Follow</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Account</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Symbol</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Position</th>
@@ -387,7 +387,7 @@ export function CockpitView({
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Day P&amp;L</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Qty</th>
               <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted">Ratio</th>
-              <th scope="col" className="px-3 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Actions</th>
+              <th scope="col" className="pl-3 pr-6 py-2 text-[12px] font-semibold text-dark-on-muted text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-dark-border">
@@ -409,7 +409,7 @@ export function CockpitView({
                     key={acc.id}
                     className={isLeader ? 'bg-dark-surface/60 hover:bg-dark-surface-high' : 'hover:bg-dark-surface-high'}
                   >
-                    <td className="px-3 py-2">
+                    <td className="pl-6 pr-3 py-2.5 align-middle">
                       {isLeader ? (
                         <span
                           className="w-9 inline-flex items-center justify-center"
@@ -427,7 +427,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 text-[12px] font-medium text-dark-on-surface">
+                    <td className="px-3 py-2.5 text-[12px] font-medium text-dark-on-surface align-middle">
                       {editingAccountId === acc.id ? (
                         <form
                           className="inline-flex items-center gap-1.5"
@@ -484,7 +484,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 text-[12px] text-dark-on-surface align-top">
+                    <td className="px-3 py-2.5 text-[12px] text-dark-on-surface align-middle">
                       {openPositions.length === 0 ? (
                         '-'
                       ) : (
@@ -496,7 +496,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 text-[12px] font-semibold align-top">
+                    <td className="px-3 py-2.5 text-[12px] font-semibold align-middle">
                       {openPositions.length === 0 ? (
                         <span className="text-dark-on-muted">-</span>
                       ) : (
@@ -510,11 +510,11 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums align-top">
+                    <td className="px-3 py-2.5 font-mono text-[12px] text-dark-on-surface text-right tabular-nums align-middle">
                       {fmtUsd(acc.cashBalance)}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-muted text-right tabular-nums align-top">
+                    <td className="px-3 py-2.5 font-mono text-[12px] text-dark-on-muted text-right tabular-nums align-middle">
                       {openPositions.length === 0 ? (
                         '-'
                       ) : (
@@ -527,14 +527,14 @@ export function CockpitView({
                     </td>
 
                     <td
-                      className={`px-3 py-2 font-mono text-[12px] text-right tabular-nums align-top ${
+                      className={`px-3 py-2.5 font-mono text-[12px] text-right tabular-nums align-middle ${
                         acc.realizedPnL >= 0 ? 'text-profit' : 'text-loss'
                       }`}
                     >
                       {fmtUsd(acc.realizedPnL, true)}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-[12px] text-dark-on-surface text-right tabular-nums align-top">
+                    <td className="px-3 py-2.5 font-mono text-[12px] text-dark-on-surface text-right tabular-nums align-middle">
                       {openPositions.length === 0 ? (
                         '-'
                       ) : (
@@ -546,9 +546,9 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2">
+                    <td className="px-3 py-2.5 align-middle">
                       {isLeader ? (
-                        <span className="font-mono text-[12px] text-dark-on-muted">1x</span>
+                        <span className="inline-block pl-2 font-mono text-[12px] text-dark-on-muted">1x</span>
                       ) : (
                         <RatioCombobox
                           accountName={acc.name}
@@ -558,7 +558,7 @@ export function CockpitView({
                       )}
                     </td>
 
-                    <td className="px-3 py-2 text-right align-top">
+                    <td className="pl-3 pr-6 py-2.5 text-right align-middle">
                       <button
                         type="button"
                         disabled={openPositions.length === 0 || !state.connection.wsConnected || isAccountBusy}
@@ -576,7 +576,7 @@ export function CockpitView({
           </tbody>
         </table>
 
-        <div className="px-4 py-1.5 bg-dark-surface border-t border-dark-border flex items-center justify-between text-[12px] text-dark-on-muted">
+        <div className="px-6 py-2 bg-dark-surface border-t border-dark-border flex items-center justify-between text-[12px] text-dark-on-muted">
           <span>
             {state.accounts.length} account(s) ({followingCount} following)
           </span>
@@ -620,7 +620,7 @@ export function CockpitView({
           <table className="w-full min-w-[820px] text-left border-collapse">
             <thead className="sticky top-0 bg-dark-surface border-b border-dark-border z-10">
               <tr>
-                <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Time</th>
+                <th scope="col" className="pl-6 pr-3 py-1.5 text-[12px] font-semibold text-dark-on-muted">Time</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Order ID</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Account</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Contract</th>
@@ -628,7 +628,7 @@ export function CockpitView({
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted">Side</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted text-right">Qty</th>
                 <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted text-right">Price</th>
-                <th scope="col" className="px-4 py-1.5 text-[12px] font-semibold text-dark-on-muted text-right">Status</th>
+                <th scope="col" className="pl-3 pr-6 py-1.5 text-[12px] font-semibold text-dark-on-muted text-right">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-dark-border">
@@ -649,7 +649,7 @@ export function CockpitView({
                     : '—';
                   return (
                   <tr key={o.id} className="hover:bg-dark-surface-high">
-                    <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-muted tabular-nums">{timeLabel}</td>
+                    <td className="pl-6 pr-3 py-1.5 font-mono text-[12px] text-dark-on-muted tabular-nums">{timeLabel}</td>
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-muted">{o.id}</td>
                     <td className="px-4 py-1.5 text-[12px] text-dark-on-surface">
                       {accountNameById.get(o.accountId) ?? o.accountId}
@@ -669,7 +669,7 @@ export function CockpitView({
                     <td className="px-4 py-1.5 font-mono text-[12px] text-dark-on-surface text-right tabular-nums">
                       {o.price ?? o.stopPrice ?? 'MKT'}
                     </td>
-                    <td className="px-4 py-1.5 text-right">
+                    <td className="pl-3 pr-6 py-1.5 text-right">
                       <span
                         className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${
                           o.ordStatus === 'Filled'
