@@ -119,12 +119,72 @@ export interface TradovateRiskStatus {
   status?: string;
 }
 
+export interface TradovateFill {
+  id: number;
+  orderId: number;
+  contractId: number;
+  timestamp: string;
+  tradeDate?: { year: number; month: number; day: number };
+  action: OrderAction;
+  qty: number;
+  price: number;
+  active?: boolean;
+  finallyPaired?: number;
+}
+
+export interface TradovateFillFee {
+  id: number;
+  clearingFee?: number;
+  exchangeFee?: number;
+  nfaFee?: number;
+  brokerageFee?: number;
+  ipFee?: number;
+  commission?: number;
+  orderRoutingFee?: number;
+}
+
+export interface TradovateFillPair {
+  id: number;
+  positionId: number;
+  buyFillId: number;
+  sellFillId: number;
+  qty: number;
+  buyPrice: number;
+  sellPrice: number;
+  active?: boolean;
+}
+
+export interface TradovateProduct {
+  id: number;
+  name: string;
+  valuePerPoint?: number;
+  tickSize?: number;
+}
+
+export interface TradovateCashBalanceLog {
+  id: number;
+  accountId: number;
+  timestamp: string;
+  tradeDate?: { year: number; month: number; day: number };
+  amount: number;
+  realizedPnL?: number;
+  cashChangeType: string;
+  fillPairId?: number;
+  fillId?: number;
+  delta: number;
+  comment?: string;
+}
+
 export interface SyncSnapshotData {
   accounts?: TradovateAccount[];
   orders?: TradovateOrder[];
   orderVersions?: TradovateOrderVersion[];
   positions?: TradovatePosition[];
   contracts?: TradovateContract[];
+  products?: TradovateProduct[];
+  fills?: TradovateFill[];
+  fillFees?: TradovateFillFee[];
+  fillPairs?: TradovateFillPair[];
   cashBalances?: TradovateCashBalance[];
   userAccountAutoLiqs?: TradovateAutoLiq[];
   accountRiskStatuses?: TradovateRiskStatus[];

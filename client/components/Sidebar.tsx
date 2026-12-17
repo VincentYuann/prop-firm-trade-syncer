@@ -80,6 +80,21 @@ export function Sidebar({
 
           <button
             type="button"
+            className={navBtnClass('analytics')}
+            aria-current={activeTab === 'analytics' ? 'page' : undefined}
+            onClick={() => onSelectTab('analytics')}
+          >
+            <span
+              className={`material-symbols-outlined text-[16px] ${activeTab === 'analytics' ? 'text-brand-blue' : ''}`}
+              aria-hidden="true"
+            >
+              monitoring
+            </span>
+            <span>Analytics</span>
+          </button>
+
+          <button
+            type="button"
             className={navBtnClass('connections')}
             aria-current={activeTab === 'connections' ? 'page' : undefined}
             onClick={() => onSelectTab('connections')}

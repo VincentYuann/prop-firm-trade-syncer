@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AnalyticsView } from './components/AnalyticsView';
 import { CalendarView } from './components/CalendarView';
 import { CockpitView } from './components/CockpitView';
 import { ConnectionsView } from './components/ConnectionsView';
@@ -42,6 +43,7 @@ const INITIAL_STATE: AppState = {
 
 const TAB_LABELS: Record<NavTab, string> = {
   cockpit: 'Cockpit',
+  analytics: 'Analytics',
   connections: 'Connections',
   risk: 'Risk Management',
   calendar: 'Economic Calendar',
@@ -259,6 +261,12 @@ export function App() {
           />
         )}
 
+        {activeTab === 'analytics' && (
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            <AnalyticsView accounts={state.accounts} hasConnections={state.connections.length > 0} />
+          </div>
+        )}
+
         {activeTab === 'risk' && (
           <div className="flex-1 min-h-0 overflow-y-auto">
             <RiskView
@@ -275,11 +283,17 @@ export function App() {
             state={state}
             onAddConnection={() => postJson('/api/auth/connect', { mode: 'add' })}
             onRefreshAll={() => postJson('/api/auth/refresh-all')}
-            onRefreshConnection={(connectionKey) =>
-              postJson('/api/auth/connect', { mode: 'refresh', connectionKey })
+            onRefreshConnection={(connectionKey, forceBrowser) =>
+              postJson('/api/auth/connect', { mode: 'refresh', connectionKey, forceBrowser })
             }
             onRemoveConnection={(connectionKey) =>
               postJson('/api/auth/remove', { connectionKey })
+            }
+            onSaveCredentials={(connectionKey, username, password) =>
+              postJson('/api/auth/credentials', { connectionKey, username, password })
+            }
+            onClearCredentials={(connectionKey) =>
+              postJson('/api/auth/credentials', { connectionKey, clear: true })
             }
           />
         )}
