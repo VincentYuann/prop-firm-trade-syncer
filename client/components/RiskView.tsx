@@ -79,7 +79,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
       if (nextVal !== null && acc.autoLiq?.[field] != null && nextVal > acc.autoLiq[field]!) {
         setAutoLiqFeedback((prev) => ({
           ...prev,
-          [key]: `Synced with Tradovate (if prop-firm cap applies, Tradovate keeps $${acc.autoLiq?.[field]})`,
+          [key]: `Rejected: broker/prop-firm cap keeps $${acc.autoLiq?.[field]}.`,
         }));
       }
     } finally {
@@ -413,7 +413,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                     </div>
                                   </div>
                                   {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`] && (
-                                    <p className="text-[11px] text-dark-on-muted">
+                                    <p role="alert" className="text-[11px] font-medium text-loss-red">
                                       {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`]}
                                     </p>
                                   )}
@@ -469,7 +469,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                     </div>
                                   </div>
                                   {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`] && (
-                                    <p className="text-[11px] text-dark-on-muted">
+                                    <p role="alert" className="text-[11px] font-medium text-loss-red">
                                       {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`]}
                                     </p>
                                   )}
