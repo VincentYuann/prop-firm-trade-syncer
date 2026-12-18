@@ -130,6 +130,7 @@ export interface TradovateCashBalance {
 export interface TradovateAutoLiq {
   id?: number;
   accountId?: number;
+  changesLocked?: boolean;
   trailingMaxDrawdown?: number;
   trailingMaxDrawdownLimit?: number;
   trailingMaxDrawdownMode?: string;

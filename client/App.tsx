@@ -272,6 +272,7 @@ export function App() {
             <RiskView
               state={state}
               onUpdateRisk={(patch: Partial<RiskConfig>) => postJson('/api/risk', patch)}
+              onUpdateAutoLiq={(payload) => postJson('/api/risk/autoliq', payload)}
               onLockAccounts={(locks) => postJson('/api/risk/lock-accounts', { locks })}
               onToggleFailsafe={(failsafe) => postJson('/api/sync/config', { failsafe })}
             />

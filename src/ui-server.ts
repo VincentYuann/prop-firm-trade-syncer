@@ -632,6 +632,38 @@ function isOrderCommandSuccess(res: { failureReason?: string; failureText?: stri
   return (!res?.failureReason || res.failureReason === 'Success') && !res?.failureText;
 }
 
+async function postTradovateAutoLiq(
+  accountId: number,
+  patch: Record<string, unknown>,
+): Promise<{ errorText?: string; userAccountAutoLiq?: TradovateAutoLiq }> {
+  const key = accountConnectionKey.get(accountId);
+  const entry = key ? clientsByKey.get(key) : undefined;
+  if (!entry?.token.accessToken || !entry.token.restBaseUrl) {
+    throw new HttpError(400, `Account ${accountId} is not connected to Tradovate`);
+  }
+  const tvRes = await fetch(`${entry.token.restBaseUrl}/userAccountAutoLiq/updateuserautoliq`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${entry.token.accessToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ accountId, ...patch }),
+  });
+  let tvData: { errorText?: string; userAccountAutoLiq?: TradovateAutoLiq } = {};
+  try {
+    tvData = (await tvRes.json()) as typeof tvData;
+  } catch {
+  }
+  if (!tvRes.ok || tvData.errorText) {
+    throw new HttpError(
+      400,
+      tvData.errorText || `Tradovate rejected AutoLiq update for account ${accountId} (HTTP ${tvRes.status})`,
+    );
+  }
+  return tvData;
+}
+
 async function flattenPositions(positions: TradovatePosition[]): Promise<{ succeeded: number; failed: number }> {
   if (positions.length === 0) {
     return { succeeded: 0, failed: 0 };
@@ -1430,10 +1462,38 @@ const server = http.createServer(async (req, res) => {
         if (typeof body.dptEnabled === 'boolean') uiConfig.risk.dptEnabled = body.dptEnabled;
         if (typeof body.dptTarget === 'number') uiConfig.risk.dptTarget = body.dptTarget;
         if (typeof body.intradayLocked === 'boolean') {
-          uiConfig.risk.intradayLocked = body.intradayLocked;
           if (body.intradayLocked) {
+            const group = getActiveGroup();
+            const targetIds = new Set<number>();
+            if (group.leaderAccountId && accountsMap.has(group.leaderAccountId)) {
+              targetIds.add(group.leaderAccountId);
+            }
+            for (const [fIdStr, settings] of Object.entries(group.followers)) {
+              const fId = Number(fIdStr);
+              if (settings.enabled && accountsMap.has(fId)) targetIds.add(fId);
+            }
+            if (targetIds.size === 0) {
+              throw new HttpError(400, 'Connect to Tradovate before locking AutoLiq rules');
+            }
+
+            for (const accountId of targetIds) {
+              const key = accountConnectionKey.get(accountId);
+              const entry = key ? clientsByKey.get(key) : undefined;
+              if (!entry?.token.accessToken || !entry.token.restBaseUrl) {
+                throw new HttpError(400, `Account ${accountId} is not connected to Tradovate`);
+              }
+              const tvData = await postTradovateAutoLiq(accountId, { changesLocked: true });
+              if (tvData.userAccountAutoLiq) {
+                autoLiqMap.set(accountId, tvData.userAccountAutoLiq);
+              }
+            }
+
+            uiConfig.risk.intradayLocked = true;
             (uiConfig.risk as RiskConfig & { intradayLockedUntil?: number }).intradayLockedUntil =
               getNext1700CtEpochMs();
+            pushLog(`[risk] Sent Tradovate AutoLiq changesLocked=true for ${targetIds.size} account(s).`);
+          } else {
+            uiConfig.risk.intradayLocked = false;
           }
         }
         if (typeof body.sessionLocked === 'boolean') uiConfig.risk.sessionLocked = body.sessionLocked;
@@ -1442,6 +1502,62 @@ const server = http.createServer(async (req, res) => {
       saveUiConfig(uiConfig);
       rebuildSyncers();
       pushLog(`[risk] Updated risk settings (sessionLocked=${uiConfig.risk.sessionLocked}).`);
+      broadcastState();
+      return sendJson(res, 200, buildStatePayload());
+    }
+
+    if (req.method === 'POST' && pathname === '/api/risk/autoliq') {
+      const body = await readJsonBody<{
+        accountId: number;
+        dailyLossAutoLiq?: number | null;
+        dailyProfitAutoLiq?: number | null;
+        changesLocked?: boolean;
+      }>(req);
+
+      if (!isValidAccountId(body.accountId)) {
+        throw new HttpError(400, 'Invalid accountId');
+      }
+
+      const patch: Record<string, unknown> = {};
+      if (body.dailyLossAutoLiq !== undefined) {
+        if (
+          body.dailyLossAutoLiq !== null &&
+          (typeof body.dailyLossAutoLiq !== 'number' ||
+            !Number.isFinite(body.dailyLossAutoLiq) ||
+            body.dailyLossAutoLiq < 0 ||
+            body.dailyLossAutoLiq > RISK_MAX_AMOUNT)
+        ) {
+          throw new HttpError(400, `Invalid dailyLossAutoLiq (must be 0..${RISK_MAX_AMOUNT})`);
+        }
+        patch.dailyLossAutoLiq = body.dailyLossAutoLiq;
+      }
+      if (body.dailyProfitAutoLiq !== undefined) {
+        if (
+          body.dailyProfitAutoLiq !== null &&
+          (typeof body.dailyProfitAutoLiq !== 'number' ||
+            !Number.isFinite(body.dailyProfitAutoLiq) ||
+            body.dailyProfitAutoLiq < 0 ||
+            body.dailyProfitAutoLiq > RISK_MAX_AMOUNT)
+        ) {
+          throw new HttpError(400, `Invalid dailyProfitAutoLiq (must be 0..${RISK_MAX_AMOUNT})`);
+        }
+        patch.dailyProfitAutoLiq = body.dailyProfitAutoLiq;
+      }
+      if (typeof body.changesLocked === 'boolean') {
+        patch.changesLocked = body.changesLocked;
+      }
+      if (Object.keys(patch).length === 0) {
+        throw new HttpError(400, 'No AutoLiq fields provided');
+      }
+
+      const tvData = await postTradovateAutoLiq(body.accountId, patch);
+      if (tvData.userAccountAutoLiq) {
+        autoLiqMap.set(body.accountId, tvData.userAccountAutoLiq);
+      } else {
+        const prev = autoLiqMap.get(body.accountId) ?? { id: body.accountId };
+        autoLiqMap.set(body.accountId, { ...prev, ...patch });
+      }
+      pushLog(`[risk] Updated Tradovate AutoLiq for account ${body.accountId}.`);
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }

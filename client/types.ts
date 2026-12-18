@@ -9,6 +9,7 @@ export interface AccountView {
   cashBalance: number;
   realizedPnL: number;
   autoLiq: {
+    changesLocked?: boolean;
     trailingMaxDrawdown?: number;
     trailingMaxDrawdownLimit?: number;
     trailingMaxDrawdownMode?: string;
