@@ -1554,8 +1554,23 @@ const server = http.createServer(async (req, res) => {
       if (tvData.userAccountAutoLiq) {
         autoLiqMap.set(body.accountId, tvData.userAccountAutoLiq);
       } else {
-        const prev = autoLiqMap.get(body.accountId) ?? { id: body.accountId };
-        autoLiqMap.set(body.accountId, { ...prev, ...patch });
+        const key = accountConnectionKey.get(body.accountId);
+        const entry = key ? clientsByKey.get(key) : undefined;
+        if (entry?.token.accessToken && entry.token.restBaseUrl) {
+          const itemRes = await fetch(
+            `${entry.token.restBaseUrl}/userAccountAutoLiq/item?id=${body.accountId}`,
+            {
+              headers: {
+                Authorization: `Bearer ${entry.token.accessToken}`,
+                Accept: 'application/json',
+              },
+            },
+          );
+          if (itemRes.ok) {
+            const liveAutoLiq = (await itemRes.json()) as TradovateAutoLiq;
+            autoLiqMap.set(body.accountId, liveAutoLiq);
+          }
+        }
       }
       pushLog(`[risk] Updated Tradovate AutoLiq for account ${body.accountId}.`);
       broadcastState();
