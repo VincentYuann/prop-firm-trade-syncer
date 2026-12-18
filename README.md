@@ -38,4 +38,7 @@ Register-ScheduledTask -TaskName "TradeSyncer Morning Launch" -Action $action -T
 - `npm run build` — Typecheck and build client bundle
 - `npm run typecheck` — Run TypeScript checks
 
+## Tradovate API Spec (Optional for AI Agents / Contributors)
+`openapi.json` is gitignored so we don't redistribute Tradovate's spec. To enable local schema lookups for [`.agents/skills/tradovate-api/SKILL.md`](.agents/skills/tradovate-api/SKILL.md), open `https://api.tradovate.com/`, click **Download** under *Org Admin Tradovate API*, and save the file to `.agents/skills/tradovate-api/references/openapi.json`.
+
 See [ARCHITECTURE.md](ARCHITECTURE.md) for non-obvious syncer, risk, and security rules.

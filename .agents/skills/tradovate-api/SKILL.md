@@ -12,7 +12,7 @@ description: >-
 ## Rule 0: Never Guess or Rely on Search Summaries
 - **Do NOT** rely on `search_web` summaries or memory for Tradovate field names, enums, or WebSocket behavior.
 - **Full spec (local, gitignored):** [`.agents/skills/tradovate-api/references/openapi.json`](references/openapi.json) (701 endpoints, 418 schemas). **Never `read_file` the whole JSON**—always query only the needed key via Python/Node:
-  * *Setup for new clones:* `openapi.json` is excluded from Git to avoid redistributing Tradovate's spec. To enable local schema queries, open `https://api.tradovate.com/`, click the **Download** button at the top of the API reference (under *Org Admin Tradovate API*) to save `openapi.json`, and place it at `.agents/skills/tradovate-api/references/openapi.json`.
+  * *If `references/openapi.json` is missing locally:* First try to download it from `https://api.tradovate.com/` (e.g., via `/browser` or `run_command` if permitted) and save it to `.agents/skills/tradovate-api/references/openapi.json`. If you are unable to download it (no network/sandboxed), **stop and ask the user** to open `https://api.tradovate.com/`, click **Download** under *Org Admin Tradovate API*, and save it to `.agents/skills/tradovate-api/references/openapi.json`.
 - If you need to verify an endpoint or schema not listed below:
   1. Query `references/openapi.json` on disk via Python/Node, for example:
      ```powershell
