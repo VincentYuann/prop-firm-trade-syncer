@@ -251,6 +251,7 @@ motion:
 Shared React UI primitives live in `client/components/ui/` and formatting utilities in `client/utils/`:
 
 - **`Button`** (`client/components/ui/Button.tsx`) — variants `primary | secondary | danger | ghost`, sizes `xs | sm | md`, built-in disabled/focus states.
+- **`ConfirmDialog`** (`client/components/ui/ConfirmDialog.tsx`) — accessible native `<dialog>` confirmation modal with `danger | primary | gold | profit` confirm tones, `Escape`/`onClose` cleanup, and `Cancel` auto-focus.
 - **`AlertBanner`** (`client/components/ui/AlertBanner.tsx`) — accessible `role="alert"` error banner with optional recovery action button.
 - **`ResizableBottomPane`** (`client/components/ui/ResizableBottomPane.tsx`) — bottom-docked split pane with `role="separator"` pointer-drag resizing and `Minimize / Expand` toggle (used by Cockpit Execution Feed and Connections Sync Log).
 - **`fmtUsd`** (`client/utils/format.ts`) — tabular-friendly USD currency formatting with `showPlus` and `mask` options.

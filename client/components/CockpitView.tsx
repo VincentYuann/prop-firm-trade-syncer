@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../types';
 import { fmtUsd as formatUsd, maskAccountName } from '../utils/format';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/Popover';
 import { ResizableBottomPane } from './ui/ResizableBottomPane';
 import { Switch } from './ui/Switch';
@@ -715,125 +716,47 @@ export function CockpitView({
         </div>
       </ResizableBottomPane>
 
-      <dialog
-        ref={flattenDialogRef}
-        aria-labelledby="flatten-modal-title"
-        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
-      >
-        <h2 id="flatten-modal-title" className="font-headline text-[16px] font-semibold">
-          Flatten All Open Positions?
-        </h2>
-        <p className="mt-2 text-[13px] text-dark-on-muted">
-          This will liquidate all open Tradovate positions across Master and Follower accounts.
-        </p>
-        <form
-          method="dialog"
-          className="mt-4 flex justify-end gap-2"
-          onSubmit={(e) => {
-            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-            if (submitter?.value === 'confirm') {
-              void runAction('flatten-all', onFlattenAll);
-            }
-          }}
-        >
-          <button
-            type="submit"
-            value="cancel"
-            autoFocus
-            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            value="confirm"
-            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
-          >
-            Flatten All
-          </button>
-        </form>
-      </dialog>
+      <ConfirmDialog
+        dialogRef={flattenDialogRef}
+        titleId="flatten-modal-title"
+        title="Flatten All Open Positions?"
+        description="This will liquidate all open Tradovate positions across Master and Follower accounts."
+        confirmLabel="Flatten All"
+        confirmTone="danger"
+        onConfirm={() => void runAction('flatten-all', onFlattenAll)}
+      />
 
-      <dialog
-        ref={flattenAccountDialogRef}
-        aria-labelledby="flatten-account-modal-title"
+      <ConfirmDialog
+        dialogRef={flattenAccountDialogRef}
+        titleId="flatten-account-modal-title"
+        title={`Flatten ${pendingFlattenAccount?.label ?? ''}?`}
+        description={
+          <>
+            This will immediately liquidate all open Tradovate positions on{' '}
+            <strong className="font-mono text-dark-on-surface">{pendingFlattenAccount?.label}</strong>.
+          </>
+        }
+        confirmLabel="Flatten Account"
+        confirmTone="danger"
         onClose={() => setPendingFlattenAccount(null)}
-        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
-      >
-        <h2 id="flatten-account-modal-title" className="font-headline text-[16px] font-semibold">
-          Flatten {pendingFlattenAccount?.label}?
-        </h2>
-        <p className="mt-2 text-[13px] text-dark-on-muted">
-          This will immediately liquidate all open Tradovate positions on{' '}
-          <strong className="font-mono text-dark-on-surface">{pendingFlattenAccount?.label}</strong>.
-        </p>
-        <form
-          method="dialog"
-          className="mt-4 flex justify-end gap-2"
-          onSubmit={(e) => {
-            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-            if (submitter?.value === 'confirm' && pendingFlattenAccount) {
-              const id = pendingFlattenAccount.id;
-              void runAction(id, () => onFlattenAccount(id));
-            }
-          }}
-        >
-          <button
-            type="submit"
-            value="cancel"
-            autoFocus
-            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            value="confirm"
-            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
-          >
-            Flatten Account
-          </button>
-        </form>
-      </dialog>
+        onConfirm={() => {
+          if (pendingFlattenAccount) {
+            const id = pendingFlattenAccount.id;
+            void runAction(id, () => onFlattenAccount(id));
+          }
+        }}
+      />
 
-      <dialog
-        ref={liveModeDialogRef}
-        aria-labelledby="live-mode-modal-title"
-        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
-      >
-        <h2 id="live-mode-modal-title" className="font-headline text-[16px] font-semibold">
-          Switch Copier to Live Mode?
-        </h2>
-        <p className="mt-2 text-[13px] text-dark-on-muted">
-          Live mode sends real mirrored orders to all enabled Follower accounts ({followingCount} active) whenever the Master places, modifies, or cancels an order.
-        </p>
-        <form
-          method="dialog"
-          className="mt-4 flex justify-end gap-2"
-          onSubmit={(e) => {
-            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-            if (submitter?.value === 'confirm') {
-              void onToggleDryRun(false);
-            }
-          }}
-        >
-          <button
-            type="submit"
-            value="cancel"
-            autoFocus
-            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
-          >
-            Stay in Test
-          </button>
-          <button
-            type="submit"
-            value="confirm"
-            className="px-3 py-1.5 rounded bg-profit-bg text-on-profit-bg text-[12px] font-semibold cursor-pointer"
-          >
-            Enable Live Copying
-          </button>
-        </form>
-      </dialog>
+      <ConfirmDialog
+        dialogRef={liveModeDialogRef}
+        titleId="live-mode-modal-title"
+        title="Switch Copier to Live Mode?"
+        description={`Live mode sends real mirrored orders to all enabled Follower accounts (${followingCount} active) whenever the Master places, modifies, or cancels an order.`}
+        cancelLabel="Stay in Test"
+        confirmLabel="Enable Live Copying"
+        confirmTone="profit"
+        onConfirm={() => void onToggleDryRun(false)}
+      />
 
       <dialog
         ref={leaderDialogRef}

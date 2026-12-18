@@ -3,6 +3,7 @@ import type { AppState } from '../types';
 import { fmtUsd } from '../utils/format';
 import { AlertBanner } from './ui/AlertBanner';
 import { Button } from './ui/Button';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ResizableBottomPane } from './ui/ResizableBottomPane';
 
 interface ConnectionsViewProps {
@@ -395,50 +396,27 @@ export function ConnectionsView({
         </div>
       </ResizableBottomPane>
 
-      <dialog
-        ref={confirmDialogRef}
-        aria-labelledby="conn-confirm-title"
-        onClose={() => setPendingConfirm(null)}
-        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
-      >
-        <h2 id="conn-confirm-title" className="font-headline text-[16px] font-semibold">
-          {pendingConfirm?.type === 'remove' ? 'Remove Tradovate Connection' : 'Clear Saved Credentials'}
-        </h2>
-        <p className="mt-2 text-[13px] text-dark-on-muted">
-          {pendingConfirm?.type === 'remove'
+      <ConfirmDialog
+        dialogRef={confirmDialogRef}
+        titleId="conn-confirm-title"
+        title={pendingConfirm?.type === 'remove' ? 'Remove Tradovate Connection' : 'Clear Saved Credentials'}
+        description={
+          pendingConfirm?.type === 'remove'
             ? `This will disconnect ${pendingConfirm.label}, remove its saved credentials, and delete its browser session.`
-            : `This will delete the saved auto-login credentials for ${pendingConfirm?.label ?? ''}.`}
-        </p>
-        <form
-          method="dialog"
-          className="mt-4 flex justify-end gap-2"
-          onSubmit={(e) => {
-            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-            if (submitter?.value === 'confirm' && pendingConfirm) {
-              if (pendingConfirm.type === 'remove') {
-                void onRemoveConnection(pendingConfirm.key);
-              } else {
-                void Promise.resolve(onClearCredentials(pendingConfirm.key)).then(() => setEditingCredKey(null));
-              }
-            }
-          }}
-        >
-          <button
-            type="submit"
-            value="cancel"
-            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-medium text-dark-on-surface cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            value="confirm"
-            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
-          >
-            {pendingConfirm?.type === 'remove' ? 'Remove' : 'Clear Credentials'}
-          </button>
-        </form>
-      </dialog>
+            : `This will delete the saved auto-login credentials for ${pendingConfirm?.label ?? ''}.`
+        }
+        confirmLabel={pendingConfirm?.type === 'remove' ? 'Remove' : 'Clear Credentials'}
+        confirmTone="danger"
+        onClose={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          if (pendingConfirm.type === 'remove') {
+            void onRemoveConnection(pendingConfirm.key);
+          } else {
+            void Promise.resolve(onClearCredentials(pendingConfirm.key)).then(() => setEditingCredKey(null));
+          }
+        }}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { AccountView, AppState } from '../types';
 import { fmtUsd as formatUsd } from '../utils/format';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/Select';
 
 interface LockRequestItem {
@@ -514,21 +515,35 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
         </div>
       </section>
 
-      {/* Confirm Tradovate Timed Account Lockout */}
-      <dialog
-        ref={lockDialogRef}
-        aria-labelledby="lock-confirm-title"
+      <ConfirmDialog
+        dialogRef={lockDialogRef}
+        titleId="lock-confirm-title"
+        title="Confirm Tradovate Account Lockout"
+        description={
+          <>
+            Tradovate will immediately flatten any open positions on these account(s) and reject all new orders on
+            Tradovate/TradingView until the timer expires.{' '}
+            <strong className="text-dark-on-surface">This cannot be unlocked early:</strong>
+          </>
+        }
+        confirmLabel={`Lock Account${pendingConfirmLocks.length > 1 ? 's' : ''}`}
+        confirmTone="danger"
         onClose={() => setPendingConfirmLocks([])}
-        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
+        onConfirm={() => {
+          if (pendingConfirmLocks.length === 0) return;
+          const locksToSubmit = pendingConfirmLocks;
+          void onLockAccounts(locksToSubmit).then((ok) => {
+            if (!ok) return;
+            setSelectedDurations((prev) => {
+              const next = { ...prev };
+              for (const item of locksToSubmit) {
+                delete next[item.accountId];
+              }
+              return next;
+            });
+          });
+        }}
       >
-        <h2 id="lock-confirm-title" className="font-headline text-[16px] font-semibold">
-          Confirm Tradovate Account Lockout
-        </h2>
-        <p className="mt-2 text-[13px] text-dark-on-muted">
-          Tradovate will immediately flatten any open positions on these account(s) and reject all new orders on
-          Tradovate/TradingView until the timer expires.{' '}
-          <strong className="text-dark-on-surface">This cannot be unlocked early:</strong>
-        </p>
         <ul className="mt-3 flex flex-col gap-1.5">
           {pendingConfirmLocks.map((item) => {
             const acc = accounts.find((a) => a.id === item.accountId);
@@ -544,87 +559,31 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
             );
           })}
         </ul>
-        <form
-          method="dialog"
-          className="mt-4 flex justify-end gap-2"
-          onSubmit={(e) => {
-            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-            if (submitter?.value === 'confirm' && pendingConfirmLocks.length > 0) {
-              const locksToSubmit = pendingConfirmLocks;
-              void onLockAccounts(locksToSubmit).then((ok) => {
-                if (!ok) return;
-                setSelectedDurations((prev) => {
-                  const next = { ...prev };
-                  for (const item of locksToSubmit) {
-                    delete next[item.accountId];
-                  }
-                  return next;
-                });
-              });
-            }
-          }}
-        >
-          <button
-            type="submit"
-            value="cancel"
-            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-medium text-dark-on-surface cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            value="confirm"
-            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
-          >
-            Lock Account{pendingConfirmLocks.length > 1 ? 's' : ''}
-          </button>
-        </form>
-      </dialog>
+      </ConfirmDialog>
 
-      {/* Confirm Per-Account Tradovate AutoLiq Risk Settings Lock */}
-      <dialog
-        ref={autoLiqLockDialogRef}
-        aria-labelledby="autoliq-lock-confirm-title"
+      <ConfirmDialog
+        dialogRef={autoLiqLockDialogRef}
+        titleId="autoliq-lock-confirm-title"
+        title="Confirm Lock Rules for Session"
+        description={
+          <>
+            This locks Tradovate&apos;s risk settings for{' '}
+            <strong className="font-mono text-dark-on-surface">
+              {pendingAutoLiqLockAcc?.nickname || pendingAutoLiqLockAcc?.name || ''}
+            </strong>{' '}
+            until the next trading session.{' '}
+            <strong className="text-dark-on-surface">You will not be able to edit or unlock these limits early.</strong>
+          </>
+        }
+        confirmLabel="Lock Rules for Session"
+        confirmTone="gold"
         onClose={() => setPendingAutoLiqLockAcc(null)}
-        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
-      >
-        <h2 id="autoliq-lock-confirm-title" className="font-headline text-[16px] font-semibold">
-          Confirm Lock Rules for Session
-        </h2>
-        <p className="mt-2 text-[13px] text-dark-on-muted">
-          This locks Tradovate&apos;s risk settings for{' '}
-          <strong className="font-mono text-dark-on-surface">
-            {pendingAutoLiqLockAcc?.nickname || pendingAutoLiqLockAcc?.name || ''}
-          </strong>{' '}
-          until the next trading session.{' '}
-          <strong className="text-dark-on-surface">You will not be able to edit or unlock these limits early.</strong>
-        </p>
-        <form
-          method="dialog"
-          className="mt-4 flex justify-end gap-2"
-          onSubmit={(e) => {
-            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-            if (submitter?.value === 'confirm' && pendingAutoLiqLockAcc) {
-              void onUpdateAutoLiq({ accountId: pendingAutoLiqLockAcc.id, changesLocked: true });
-            }
-          }}
-        >
-          <button
-            type="submit"
-            value="cancel"
-            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-medium text-dark-on-surface cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            value="confirm"
-            className="px-3 py-1.5 rounded bg-master-gold text-dark-bg text-[12px] font-semibold cursor-pointer"
-          >
-            Lock Rules for Session
-          </button>
-        </form>
-      </dialog>
+        onConfirm={() => {
+          if (pendingAutoLiqLockAcc) {
+            void onUpdateAutoLiq({ accountId: pendingAutoLiqLockAcc.id, changesLocked: true });
+          }
+        }}
+      />
     </div>
   );
 }
