@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import type { AccountView, AppState, RiskConfig } from '../types';
+import type { AccountView, AppState } from '../types';
 import { fmtUsd as formatUsd } from '../utils/format';
-import { Checkbox } from './ui/Checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/Select';
 
 interface LockRequestItem {
@@ -19,10 +18,8 @@ export interface AutoLiqUpdatePayload {
 
 interface RiskViewProps {
   state: AppState;
-  onUpdateRisk: (patch: Partial<RiskConfig>) => void;
   onUpdateAutoLiq: (payload: AutoLiqUpdatePayload) => void;
   onLockAccounts: (locks: LockRequestItem[]) => void;
-  onToggleFailsafe: (failsafe: boolean) => void;
 }
 
 const LOCK_OPTIONS: Array<{ value: string; minutes: number; label: string }> = [
@@ -32,53 +29,22 @@ const LOCK_OPTIONS: Array<{ value: string; minutes: number; label: string }> = [
   { value: '0', minutes: 0, label: 'End of session (17:00 CT)' },
 ];
 
-export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts, onToggleFailsafe }: RiskViewProps) {
+export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewProps) {
   const { risk, accounts } = state;
   const [selectedDurations, setSelectedDurations] = useState<Record<number, string>>({});
   const [pendingConfirmLocks, setPendingConfirmLocks] = useState<LockRequestItem[]>([]);
   const [pendingAutoLiqLockAcc, setPendingAutoLiqLockAcc] = useState<AccountView | null>(null);
   const [expandedAccountId, setExpandedAccountId] = useState<number | null>(null);
-  const [showLocalGuardrails, setShowLocalGuardrails] = useState(false);
   const [autoLiqDllDrafts, setAutoLiqDllDrafts] = useState<Record<number, string>>({});
   const [autoLiqDptDrafts, setAutoLiqDptDrafts] = useState<Record<number, string>>({});
   const [now, setNow] = useState(() => Date.now());
-  const [dllDraft, setDllDraft] = useState(() => String(risk.dllLimit));
-  const [dptDraft, setDptDraft] = useState(() => String(risk.dptTarget));
   const lockDialogRef = useRef<HTMLDialogElement>(null);
   const autoLiqLockDialogRef = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    setDllDraft(String(risk.dllLimit));
-  }, [risk.dllLimit]);
-
-  useEffect(() => {
-    setDptDraft(String(risk.dptTarget));
-  }, [risk.dptTarget]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-
-  const commitDllDraft = () => {
-    const val = Number(dllDraft);
-    if (Number.isFinite(val) && val >= 50) {
-      if (val !== risk.dllLimit) onUpdateRisk({ dllLimit: val });
-      setDllDraft(String(val));
-    } else {
-      setDllDraft(String(risk.dllLimit));
-    }
-  };
-
-  const commitDptDraft = () => {
-    const val = Number(dptDraft);
-    if (Number.isFinite(val) && val >= 50) {
-      if (val !== risk.dptTarget) onUpdateRisk({ dptTarget: val });
-      setDptDraft(String(val));
-    } else {
-      setDptDraft(String(risk.dptTarget));
-    }
-  };
 
   const openLockConfirm = (locks: LockRequestItem[]) => {
     if (locks.length === 0) return;
@@ -108,9 +74,6 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
   };
 
   const activeGroup = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
-  const leader = accounts.find((a) => a.id === activeGroup?.leaderAccountId) ?? accounts[0];
-  const leaderPnl = leader?.realizedPnL ?? 0;
-
   const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus });
 
   const getAccountLockStatus = (acc: AccountView) => {
@@ -152,26 +115,32 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
     return null;
   };
 
+  const formatAutoLiqSummary = (acc: AccountView) => {
+    const dll = acc.autoLiq?.dailyLossAutoLiq;
+    const dpt = acc.autoLiq?.dailyProfitAutoLiq;
+    const parts: string[] = [];
+    if (dll != null) parts.push(`DLL $${dll}`);
+    if (dpt != null) parts.push(`DPT $${dpt}`);
+    return parts.length > 0 ? parts.join(' · ') : 'None';
+  };
+
   return (
     <div className="p-6 max-w-5xl mx-auto flex flex-col gap-5 text-dark-on-surface">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="font-headline text-[18px] font-semibold tracking-tight">
-            Risk Management &amp; Account Lockouts
-          </h1>
-          <p className="text-[13px] text-dark-on-muted mt-0.5">
-            Per-account Tradovate lockouts and AutoLiq limits. Expand any account row to edit or lock its broker rules.
-          </p>
-        </div>
+      <div>
+        <h1 className="font-headline text-[18px] font-semibold tracking-tight">
+          Risk Management &amp; Account Lockouts
+        </h1>
+        <p className="text-[13px] text-dark-on-muted mt-0.5">
+          Lock accounts from trading or expand Rules on any account to set its Tradovate daily limits.
+        </p>
       </div>
 
-      {/* Primary Section: Per-Account Tradovate Lockouts + Progressive AutoLiq Rules */}
       <section className="rounded-md bg-dark-surface border border-dark-border overflow-hidden">
         <div className="px-4 py-3 border-b border-dark-border flex items-center justify-between gap-3">
           <div>
             <h2 className="font-headline text-[14px] font-semibold">Tradovate Accounts</h2>
             <p className="text-[12px] text-dark-on-muted">
-              Server-side lockouts flatten open positions and block orders; AutoLiq limits are enforced per account by Tradovate.
+              Lockouts flatten open positions and block orders until the timer expires.
             </p>
           </div>
           <button
@@ -190,7 +159,7 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
               <tr className="border-b border-dark-border text-[11px] uppercase tracking-wider text-dark-on-muted">
                 <th className="py-2 px-4 font-semibold">Account</th>
                 <th className="py-2 px-3 font-semibold">Realized P&amp;L</th>
-                <th className="py-2 px-3 font-semibold">Broker AutoLiq</th>
+                <th className="py-2 px-3 font-semibold">Daily Limits</th>
                 <th className="py-2 px-3 font-semibold">Status</th>
                 <th className="py-2 px-3 font-semibold">Lock Time</th>
                 <th className="py-2 px-4 font-semibold text-right">Actions</th>
@@ -210,6 +179,8 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                   const role = getRoleBadge(acc.id);
                   const isExpanded = expandedAccountId === acc.id;
                   const autoLiqLocked = Boolean(acc.autoLiq?.changesLocked);
+                  const currentDll = acc.autoLiq?.dailyLossAutoLiq;
+                  const currentDpt = acc.autoLiq?.dailyProfitAutoLiq;
                   const dllDraftVal = autoLiqDllDrafts[acc.id] ?? '';
                   const dptDraftVal = autoLiqDptDrafts[acc.id] ?? '';
 
@@ -236,31 +207,23 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                           )}
                         </td>
                         <td
-                          className={`py-2.5 px-3 font-mono tabular-nums font-medium ${
+                          className={`py-2.5 px-3 font-mono tabular-nums font-medium whitespace-nowrap ${
                             pnl > 0 ? 'text-profit-green' : pnl < 0 ? 'text-loss-red' : 'text-dark-on-muted'
                           }`}
                         >
                           {fmtUsd(pnl, true)}
                         </td>
-                        <td className="py-2.5 px-3 font-mono tabular-nums text-[12px] text-dark-on-muted">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {acc.autoLiq ? (
-                              <span>
-                                {acc.autoLiq.dailyLossAutoLiq != null ? `DLL $${acc.autoLiq.dailyLossAutoLiq}` : 'DLL —'}
-                                {acc.autoLiq.dailyProfitAutoLiq != null ? ` · DPT $${acc.autoLiq.dailyProfitAutoLiq}` : ''}
-                                {acc.autoLiq.trailingMaxDrawdown != null ? ` · DD $${acc.autoLiq.trailingMaxDrawdown}` : ''}
-                              </span>
-                            ) : (
-                              <span>—</span>
-                            )}
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-[12px] text-dark-on-muted whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span>{formatAutoLiqSummary(acc)}</span>
                             {autoLiqLocked && (
                               <span className="px-1.5 py-0.5 rounded bg-master-gold/15 border border-master-gold/30 text-master-gold text-[10px] font-sans font-semibold">
-                                Rules Locked
+                                Locked
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-[12px]">
+                        <td className="py-2.5 px-3 text-[12px] whitespace-nowrap">
                           {lockStatus.locked ? (
                             <span className="inline-flex items-center gap-1.5 text-loss-red font-medium">
                               <span className="w-1.5 h-1.5 rounded-full bg-loss-red" />
@@ -291,7 +254,7 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                             </SelectContent>
                           </Select>
                         </td>
-                        <td className="py-2.5 px-4 text-right">
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -336,15 +299,15 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
                                   <div className="text-[12px] font-semibold text-dark-on-surface">
-                                    Tradovate AutoLiq Rules · <span className="font-mono">{acc.name}</span>
+                                    Daily Limits · <span className="font-mono">{acc.name}</span>
                                   </div>
                                   <div className="text-[11px] text-dark-on-muted">
-                                    Sent directly to Tradovate (<span className="font-mono">/userAccountAutoLiq/updateuserautoliq</span>). Prop-firm caps apply.
+                                    Saved on Tradovate for this account. Can be updated anytime unless locked.
                                   </div>
                                 </div>
                                 {autoLiqLocked ? (
                                   <span className="px-2.5 py-1 rounded bg-master-gold/15 border border-master-gold/30 text-master-gold text-[11px] font-semibold">
-                                    Risk Settings Locked on Tradovate
+                                    Rules Locked for Session
                                   </span>
                                 ) : (
                                   <button
@@ -353,16 +316,21 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                                     onClick={() => openAutoLiqLockConfirm(acc)}
                                     className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:border-master-gold/50 hover:text-master-gold text-[12px] font-medium text-dark-on-surface disabled:opacity-35 cursor-pointer transition-colors duration-100"
                                   >
-                                    Lock Risk Settings
+                                    Lock Rules for Session
                                   </button>
                                 )}
                               </div>
 
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-dark-surface border border-dark-border">
-                                  <label className="text-[12px] text-dark-on-muted" htmlFor={`dll-${acc.id}`}>
-                                    Daily Loss Limit ($)
-                                  </label>
+                                  <div>
+                                    <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dll-${acc.id}`}>
+                                      Daily Loss Limit ($)
+                                    </label>
+                                    <span className="text-[11px] font-mono text-dark-on-muted">
+                                      Saved: {currentDll != null ? `$${currentDll}` : 'None'}
+                                    </span>
+                                  </div>
                                   <div className="flex items-center gap-1.5">
                                     <input
                                       id={`dll-${acc.id}`}
@@ -377,6 +345,19 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                                       }
                                       className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
                                     />
+                                    {currentDll != null && !autoLiqLocked && (
+                                      <button
+                                        type="button"
+                                        disabled={!state.connection.hasToken}
+                                        onClick={() => {
+                                          setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: '' }));
+                                          onUpdateAutoLiq({ accountId: acc.id, dailyLossAutoLiq: null });
+                                        }}
+                                        className="px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[11px] text-dark-on-muted cursor-pointer transition-colors duration-100"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={autoLiqLocked || !state.connection.hasToken}
@@ -394,9 +375,14 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                                 </div>
 
                                 <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-dark-surface border border-dark-border">
-                                  <label className="text-[12px] text-dark-on-muted" htmlFor={`dpt-${acc.id}`}>
-                                    Daily Profit Target ($)
-                                  </label>
+                                  <div>
+                                    <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dpt-${acc.id}`}>
+                                      Daily Profit Target ($)
+                                    </label>
+                                    <span className="text-[11px] font-mono text-dark-on-muted">
+                                      Saved: {currentDpt != null ? `$${currentDpt}` : 'None'}
+                                    </span>
+                                  </div>
                                   <div className="flex items-center gap-1.5">
                                     <input
                                       id={`dpt-${acc.id}`}
@@ -411,6 +397,19 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
                                       }
                                       className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
                                     />
+                                    {currentDpt != null && !autoLiqLocked && (
+                                      <button
+                                        type="button"
+                                        disabled={!state.connection.hasToken}
+                                        onClick={() => {
+                                          setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: '' }));
+                                          onUpdateAutoLiq({ accountId: acc.id, dailyProfitAutoLiq: null });
+                                        }}
+                                        className="px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[11px] text-dark-on-muted cursor-pointer transition-colors duration-100"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={autoLiqLocked || !state.connection.hasToken}
@@ -438,122 +437,6 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
             </tbody>
           </table>
         </div>
-      </section>
-
-      {/* Secondary Progressive Disclosure: Local Copier Guardrails */}
-      <section className="rounded-md bg-dark-surface border border-dark-border overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={showLocalGuardrails}
-          onClick={() => setShowLocalGuardrails((prev) => !prev)}
-          className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-dark-surface-high/40 cursor-pointer transition-colors duration-100"
-        >
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-headline text-[14px] font-semibold">Local Copier Guardrails</h2>
-              <span className="px-1.5 py-0.5 rounded bg-dark-bg border border-dark-border text-[10px] font-medium text-dark-on-muted">
-                App-Only · {leader ? leader.name : 'No Leader'}
-              </span>
-            </div>
-            <p className="text-[12px] text-dark-on-muted mt-0.5">
-              Failsafe: {state.failsafe ? 'On' : 'Off'} · Leader P&amp;L: {fmtUsd(leaderPnl, true)} ·{' '}
-              {risk.dllEnabled ? `Local DLL $${risk.dllLimit}` : 'Local DLL Off'} ·{' '}
-              {risk.dptEnabled ? `Local DPT $${risk.dptTarget}` : 'Local DPT Off'}
-            </p>
-          </div>
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            className={`w-4 h-4 text-dark-on-muted transition-transform duration-180 shrink-0 ${
-              showLocalGuardrails ? 'rotate-180' : ''
-            }`}
-            aria-hidden="true"
-          >
-            <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-
-        {showLocalGuardrails && (
-          <div className="px-4 py-4 border-t border-dark-border bg-dark-bg/50 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-3">
-                <label className="flex items-center gap-2.5 text-[13px] cursor-pointer">
-                  <Checkbox
-                    checked={risk.dllEnabled}
-                    disabled={risk.intradayLocked}
-                    onCheckedChange={(checked) => onUpdateRisk({ dllEnabled: checked === true })}
-                  />
-                  <span>Local Leader DLL ($)</span>
-                </label>
-                <input
-                  type="number"
-                  min={50}
-                  step={50}
-                  value={dllDraft}
-                  disabled={risk.intradayLocked || !risk.dllEnabled}
-                  onChange={(e) => setDllDraft(e.target.value)}
-                  onBlur={commitDllDraft}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitDllDraft();
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  className="w-28 px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[13px] font-mono text-right disabled:opacity-45"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <label className="flex items-center gap-2.5 text-[13px] cursor-pointer">
-                  <Checkbox
-                    checked={risk.dptEnabled}
-                    disabled={risk.intradayLocked}
-                    onCheckedChange={(checked) => onUpdateRisk({ dptEnabled: checked === true })}
-                  />
-                  <span>Local Leader DPT ($)</span>
-                </label>
-                <input
-                  type="number"
-                  min={50}
-                  step={50}
-                  value={dptDraft}
-                  disabled={risk.intradayLocked || !risk.dptEnabled}
-                  onChange={(e) => setDptDraft(e.target.value)}
-                  onBlur={commitDptDraft}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitDptDraft();
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  className="w-28 px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[13px] font-mono text-right disabled:opacity-45"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-3 md:border-l md:border-dark-border md:pl-4">
-              <label className="flex items-center justify-between gap-3 text-[13px] cursor-pointer">
-                <div>
-                  <div className="font-medium">Flat-Position Failsafe</div>
-                  <div className="text-[12px] text-dark-on-muted">
-                    Flatten Follower and cancel orphaned orders if Leader is flat
-                  </div>
-                </div>
-                <Checkbox
-                  checked={state.failsafe}
-                  disabled={risk.intradayLocked}
-                  onCheckedChange={(checked) => onToggleFailsafe(checked === true)}
-                />
-              </label>
-              <p className="text-[11px] text-dark-on-muted">
-                These thresholds only run while this app is open. For broker-enforced limits, expand{' '}
-                <strong className="text-dark-on-surface">Rules</strong> on each account row above.
-              </p>
-            </div>
-          </div>
-        )}
       </section>
 
       {/* Confirm Tradovate Timed Account Lockout */}
@@ -627,18 +510,15 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
         className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
       >
         <h2 id="autoliq-lock-confirm-title" className="font-headline text-[16px] font-semibold">
-          Confirm Tradovate Risk Settings Lock
+          Confirm Lock Rules for Session
         </h2>
         <p className="mt-2 text-[13px] text-dark-on-muted">
-          This sends <code className="text-dark-on-surface">changesLocked: true</code> to Tradovate&apos;s{' '}
-          <code className="text-dark-on-surface">/userAccountAutoLiq/updateuserautoliq</code> for{' '}
+          This locks Tradovate&apos;s risk settings for{' '}
           <strong className="font-mono text-dark-on-surface">
             {pendingAutoLiqLockAcc?.nickname || pendingAutoLiqLockAcc?.name || ''}
-          </strong>
-          .{' '}
-          <strong className="text-dark-on-surface">
-            You will not be able to edit this account&apos;s Tradovate risk limits until the next session.
-          </strong>
+          </strong>{' '}
+          until the next trading session.{' '}
+          <strong className="text-dark-on-surface">You will not be able to edit or unlock these limits early.</strong>
         </p>
         <form
           method="dialog"
@@ -663,7 +543,7 @@ export function RiskView({ state, onUpdateRisk, onUpdateAutoLiq, onLockAccounts,
             value="confirm"
             className="px-3 py-1.5 rounded bg-master-gold text-dark-bg text-[12px] font-semibold cursor-pointer"
           >
-            Lock Risk Settings
+            Lock Rules for Session
           </button>
         </form>
       </dialog>

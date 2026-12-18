@@ -6,7 +6,7 @@ import { ConnectionsView } from './components/ConnectionsView';
 import { RiskView } from './components/RiskView';
 import { Sidebar } from './components/Sidebar';
 import { AlertBanner } from './components/ui/AlertBanner';
-import type { AppState, NavTab, RiskConfig } from './types';
+import type { AppState, NavTab } from './types';
 
 const INITIAL_STATE: AppState = {
   connection: {
@@ -271,10 +271,8 @@ export function App() {
           <div className="flex-1 min-h-0 overflow-y-auto">
             <RiskView
               state={state}
-              onUpdateRisk={(patch: Partial<RiskConfig>) => postJson('/api/risk', patch)}
               onUpdateAutoLiq={(payload) => postJson('/api/risk/autoliq', payload)}
               onLockAccounts={(locks) => postJson('/api/risk/lock-accounts', { locks })}
-              onToggleFailsafe={(failsafe) => postJson('/api/sync/config', { failsafe })}
             />
           </div>
         )}
