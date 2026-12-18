@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { AppState } from '../types';
 import { fmtUsd } from '../utils/format';
 import { AlertBanner } from './ui/AlertBanner';
@@ -49,12 +49,16 @@ export function ConnectionsView({
   const [editingCredKey, setEditingCredKey] = useState<string | null>(null);
   const [credUser, setCredUser] = useState('');
   const [credPass, setCredPass] = useState('');
+  const [pendingConfirm, setPendingConfirm] = useState<
+    { type: 'remove'; key: string; label: string } | { type: 'clear-creds'; key: string; label: string } | null
+  >(null);
+  const confirmDialogRef = useRef<HTMLDialogElement>(null);
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       <div className="flex-1 min-h-0 overflow-auto p-6">
         <div className="w-full flex flex-col gap-5">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h1 className="font-headline text-[24px] leading-[30px] tracking-[-0.4px] font-semibold">Connections</h1>
               <p className="text-[13px] text-dark-on-muted">
@@ -121,7 +125,7 @@ export function ConnectionsView({
                     key={conn.key}
                     className="rounded-md bg-dark-surface border border-dark-border overflow-hidden"
                   >
-                    <div className="px-4 py-2.5 flex items-center justify-between gap-2 border-b border-dark-border">
+                    <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-dark-border">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-8 h-8 p-1.5 rounded bg-dark-surface-high border border-dark-border flex items-center justify-center shrink-0">
                           <span
@@ -203,7 +207,14 @@ export function ConnectionsView({
                           variant="ghost"
                           size="xs"
                           disabled={conn.authConnecting}
-                          onClick={() => void onRemoveConnection(conn.key)}
+                          onClick={() => {
+                            setPendingConfirm({
+                              type: 'remove',
+                              key: conn.key,
+                              label: conn.username || getClusterLabel(conn.wsUrl),
+                            });
+                            confirmDialogRef.current?.showModal();
+                          }}
                           className="text-loss hover:text-loss hover:bg-flatten-red/15"
                           title="Remove connection"
                           aria-label="Remove connection"
@@ -277,9 +288,13 @@ export function ConnectionsView({
                                   variant="ghost"
                                   size="xs"
                                   className="text-loss hover:text-loss"
-                                  onClick={async () => {
-                                    await onClearCredentials(conn.key);
-                                    setEditingCredKey(null);
+                                  onClick={() => {
+                                    setPendingConfirm({
+                                      type: 'clear-creds',
+                                      key: conn.key,
+                                      label: conn.username || conn.key,
+                                    });
+                                    confirmDialogRef.current?.showModal();
                                   }}
                                 >
                                   Clear saved
@@ -379,6 +394,51 @@ export function ConnectionsView({
           )}
         </div>
       </ResizableBottomPane>
+
+      <dialog
+        ref={confirmDialogRef}
+        aria-labelledby="conn-confirm-title"
+        onClose={() => setPendingConfirm(null)}
+        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
+      >
+        <h2 id="conn-confirm-title" className="font-headline text-[16px] font-semibold">
+          {pendingConfirm?.type === 'remove' ? 'Remove Tradovate Connection' : 'Clear Saved Credentials'}
+        </h2>
+        <p className="mt-2 text-[13px] text-dark-on-muted">
+          {pendingConfirm?.type === 'remove'
+            ? `This will disconnect ${pendingConfirm.label}, remove its saved credentials, and delete its browser session.`
+            : `This will delete the saved auto-login credentials for ${pendingConfirm?.label ?? ''}.`}
+        </p>
+        <form
+          method="dialog"
+          className="mt-4 flex justify-end gap-2"
+          onSubmit={(e) => {
+            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+            if (submitter?.value === 'confirm' && pendingConfirm) {
+              if (pendingConfirm.type === 'remove') {
+                void onRemoveConnection(pendingConfirm.key);
+              } else {
+                void Promise.resolve(onClearCredentials(pendingConfirm.key)).then(() => setEditingCredKey(null));
+              }
+            }
+          }}
+        >
+          <button
+            type="submit"
+            value="cancel"
+            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-medium text-dark-on-surface cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            value="confirm"
+            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
+          >
+            {pendingConfirm?.type === 'remove' ? 'Remove' : 'Clear Credentials'}
+          </button>
+        </form>
+      </dialog>
     </div>
   );
 }

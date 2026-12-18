@@ -18,8 +18,8 @@ export interface AutoLiqUpdatePayload {
 
 interface RiskViewProps {
   state: AppState;
-  onUpdateAutoLiq: (payload: AutoLiqUpdatePayload) => Promise<boolean>;
-  onLockAccounts: (locks: LockRequestItem[]) => void;
+  onUpdateAutoLiq: (payload: AutoLiqUpdatePayload) => Promise<AppState | null>;
+  onLockAccounts: (locks: LockRequestItem[]) => Promise<boolean>;
 }
 
 const LOCK_OPTIONS: Array<{ value: string; minutes: number; label: string }> = [
@@ -40,6 +40,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [autoLiqFeedback, setAutoLiqFeedback] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => Date.now());
+  const dirtyFieldsRef = useRef<Set<string>>(new Set());
   const lockDialogRef = useRef<HTMLDialogElement>(null);
   const autoLiqLockDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -52,14 +53,18 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
     if (expandedAccountId === null) return;
     const acc = accounts.find((a) => a.id === expandedAccountId);
     if (!acc) return;
-    setAutoLiqDllDrafts((prev) => ({
-      ...prev,
-      [acc.id]: acc.autoLiq?.dailyLossAutoLiq != null ? String(acc.autoLiq.dailyLossAutoLiq) : '',
-    }));
-    setAutoLiqDptDrafts((prev) => ({
-      ...prev,
-      [acc.id]: acc.autoLiq?.dailyProfitAutoLiq != null ? String(acc.autoLiq.dailyProfitAutoLiq) : '',
-    }));
+    if (!dirtyFieldsRef.current.has(`${acc.id}:dailyLossAutoLiq`)) {
+      setAutoLiqDllDrafts((prev) => ({
+        ...prev,
+        [acc.id]: acc.autoLiq?.dailyLossAutoLiq != null ? String(acc.autoLiq.dailyLossAutoLiq) : '',
+      }));
+    }
+    if (!dirtyFieldsRef.current.has(`${acc.id}:dailyProfitAutoLiq`)) {
+      setAutoLiqDptDrafts((prev) => ({
+        ...prev,
+        [acc.id]: acc.autoLiq?.dailyProfitAutoLiq != null ? String(acc.autoLiq.dailyProfitAutoLiq) : '',
+      }));
+    }
   }, [expandedAccountId, accounts]);
 
   const submitAutoLiqField = async (
@@ -75,11 +80,27 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
       return next;
     });
     try {
-      await onUpdateAutoLiq({ accountId: acc.id, [field]: nextVal });
-      if (nextVal !== null && acc.autoLiq?.[field] != null && nextVal > acc.autoLiq[field]!) {
+      const nextState = await onUpdateAutoLiq({ accountId: acc.id, [field]: nextVal });
+      if (!nextState) return;
+      dirtyFieldsRef.current.delete(key);
+      const freshAcc = nextState.accounts.find((a) => a.id === acc.id);
+      const freshVal = freshAcc?.autoLiq?.[field] ?? null;
+
+      if (field === 'dailyLossAutoLiq') {
+        setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: freshVal != null ? String(freshVal) : '' }));
+      } else {
+        setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: freshVal != null ? String(freshVal) : '' }));
+      }
+
+      if (nextVal !== null && freshVal !== null && nextVal > freshVal) {
         setAutoLiqFeedback((prev) => ({
           ...prev,
-          [key]: `Rejected: broker/prop-firm cap keeps $${acc.autoLiq?.[field]}.`,
+          [key]: `Rejected: broker/prop-firm cap keeps $${freshVal}.`,
+        }));
+      } else if (nextVal === null && freshVal !== null) {
+        setAutoLiqFeedback((prev) => ({
+          ...prev,
+          [key]: `Broker/prop-firm limit remains $${freshVal}.`,
         }));
       }
     } finally {
@@ -103,6 +124,8 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
       setExpandedAccountId(null);
       return;
     }
+    dirtyFieldsRef.current.delete(`${acc.id}:dailyLossAutoLiq`);
+    dirtyFieldsRef.current.delete(`${acc.id}:dailyProfitAutoLiq`);
     setAutoLiqDllDrafts((prev) => ({
       ...prev,
       [acc.id]: acc.autoLiq?.dailyLossAutoLiq != null ? String(acc.autoLiq.dailyLossAutoLiq) : '',
@@ -143,7 +166,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
   };
 
   const pendingBatchLocks: LockRequestItem[] = accounts
-    .filter((acc) => selectedDurations[acc.id] !== undefined)
+    .filter((acc) => selectedDurations[acc.id] !== undefined && !getAccountLockStatus(acc).locked)
     .map((acc) => {
       const opt = LOCK_OPTIONS.find((o) => o.value === selectedDurations[acc.id]);
       return opt ? { accountId: acc.id, durationMinutes: opt.minutes, label: opt.label } : null;
@@ -168,7 +191,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
   return (
     <div className="p-6 max-w-5xl mx-auto flex flex-col gap-5 text-dark-on-surface">
       <div>
-        <h1 className="font-headline text-[18px] font-semibold tracking-tight">
+        <h1 className="font-headline text-[24px] font-semibold tracking-tight">
           Risk Management &amp; Account Lockouts
         </h1>
         <p className="text-[13px] text-dark-on-muted mt-0.5">
@@ -177,7 +200,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
       </div>
 
       <section className="rounded-md bg-dark-surface border border-dark-border overflow-hidden">
-        <div className="px-4 py-3 border-b border-dark-border flex items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-dark-border flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-headline text-[14px] font-semibold">Tradovate Accounts</h2>
             <p className="text-[12px] text-dark-on-muted">
@@ -198,12 +221,12 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-dark-border text-[11px] uppercase tracking-wider text-dark-on-muted">
-                <th className="py-2 px-4 font-semibold">Account</th>
-                <th className="py-2 px-3 font-semibold">Realized P&amp;L</th>
-                <th className="py-2 px-3 font-semibold">Daily Limits</th>
-                <th className="py-2 px-3 font-semibold">Status</th>
-                <th className="py-2 px-3 font-semibold">Lock Time</th>
-                <th className="py-2 px-4 font-semibold text-right">Actions</th>
+                <th scope="col" className="py-2 px-4 font-semibold">Account</th>
+                <th scope="col" className="py-2 px-3 font-semibold">Realized P&amp;L</th>
+                <th scope="col" className="py-2 px-3 font-semibold">Daily Limits</th>
+                <th scope="col" className="py-2 px-3 font-semibold">Status</th>
+                <th scope="col" className="py-2 px-3 font-semibold">Lock Time</th>
+                <th scope="col" className="py-2 px-4 font-semibold text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -236,7 +259,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide ${
                                   role === 'MASTER'
                                     ? 'bg-master-gold/15 text-master-gold border border-master-gold/30'
-                                    : 'bg-cobalt/15 text-cobalt-hover border border-cobalt/30'
+                                    : 'bg-brand-blue/15 text-brand-blue border border-brand-blue/30'
                                 }`}
                               >
                                 {role}
@@ -249,7 +272,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                         </td>
                         <td
                           className={`py-2.5 px-3 font-mono tabular-nums font-medium whitespace-nowrap ${
-                            pnl > 0 ? 'text-profit-green' : pnl < 0 ? 'text-loss-red' : 'text-dark-on-muted'
+                            pnl > 0 ? 'text-profit' : pnl < 0 ? 'text-loss' : 'text-dark-on-muted'
                           }`}
                         >
                           {fmtUsd(pnl, true)}
@@ -266,8 +289,8 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                         </td>
                         <td className="py-2.5 px-3 text-[12px] whitespace-nowrap">
                           {lockStatus.locked ? (
-                            <span className="inline-flex items-center gap-1.5 text-loss-red font-medium">
-                              <span className="w-1.5 h-1.5 rounded-full bg-loss-red" />
+                            <span className="inline-flex items-center gap-1.5 text-loss font-medium">
+                              <span className="w-1.5 h-1.5 rounded-full bg-loss" />
                               {lockStatus.label}
                             </span>
                           ) : (
@@ -314,6 +337,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                             <button
                               type="button"
                               aria-expanded={isExpanded}
+                              aria-label={`Toggle rules for ${acc.nickname || acc.name}`}
                               onClick={() => toggleAccountDrawer(acc)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[12px] font-medium text-dark-on-muted hover:text-dark-on-surface cursor-pointer transition-colors duration-100"
                             >
@@ -364,7 +388,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
 
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div className="flex flex-col gap-1.5 p-2.5 rounded bg-dark-surface border border-dark-border">
-                                  <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dll-${acc.id}`}>
                                         Daily Loss Limit ($)
@@ -382,9 +406,10 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                         disabled={autoLiqLocked || !state.connection.hasToken || savingKey === `${acc.id}:dailyLossAutoLiq`}
                                         value={dllDraftVal}
                                         placeholder="None"
-                                        onChange={(e) =>
-                                          setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                                        }
+                                        onChange={(e) => {
+                                          dirtyFieldsRef.current.add(`${acc.id}:dailyLossAutoLiq`);
+                                          setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }));
+                                        }}
                                         className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
                                       />
                                       {currentDll != null && !autoLiqLocked && (
@@ -406,21 +431,21 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                           if (val !== null && (!Number.isFinite(val) || val < 0)) return;
                                           void submitAutoLiqField(acc, 'dailyLossAutoLiq', val);
                                         }}
-                                        className="px-2.5 py-1 rounded bg-cobalt hover:bg-cobalt-hover text-white text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
+                                        className="px-2.5 py-1 rounded bg-brand-blue hover:bg-brand-blue-hover text-on-brand-blue text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
                                       >
                                         {savingKey === `${acc.id}:dailyLossAutoLiq` ? 'Saving…' : 'Save'}
                                       </button>
                                     </div>
                                   </div>
                                   {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`] && (
-                                    <p role="alert" className="text-[11px] font-medium text-red-400">
+                                    <p role="alert" className="text-[11px] font-medium text-loss">
                                       {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`]}
                                     </p>
                                   )}
                                 </div>
 
                                 <div className="flex flex-col gap-1.5 p-2.5 rounded bg-dark-surface border border-dark-border">
-                                  <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dpt-${acc.id}`}>
                                         Daily Profit Target ($)
@@ -438,9 +463,10 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                         disabled={autoLiqLocked || !state.connection.hasToken || savingKey === `${acc.id}:dailyProfitAutoLiq`}
                                         value={dptDraftVal}
                                         placeholder="None"
-                                        onChange={(e) =>
-                                          setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                                        }
+                                        onChange={(e) => {
+                                          dirtyFieldsRef.current.add(`${acc.id}:dailyProfitAutoLiq`);
+                                          setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }));
+                                        }}
                                         className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
                                       />
                                       {currentDpt != null && !autoLiqLocked && (
@@ -462,14 +488,14 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                           if (val !== null && (!Number.isFinite(val) || val < 0)) return;
                                           void submitAutoLiqField(acc, 'dailyProfitAutoLiq', val);
                                         }}
-                                        className="px-2.5 py-1 rounded bg-cobalt hover:bg-cobalt-hover text-white text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
+                                        className="px-2.5 py-1 rounded bg-brand-blue hover:bg-brand-blue-hover text-on-brand-blue text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
                                       >
                                         {savingKey === `${acc.id}:dailyProfitAutoLiq` ? 'Saving…' : 'Save'}
                                       </button>
                                     </div>
                                   </div>
                                   {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`] && (
-                                    <p role="alert" className="text-[11px] font-medium text-red-400">
+                                    <p role="alert" className="text-[11px] font-medium text-loss">
                                       {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`]}
                                     </p>
                                   )}
@@ -492,6 +518,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
       <dialog
         ref={lockDialogRef}
         aria-labelledby="lock-confirm-title"
+        onClose={() => setPendingConfirmLocks([])}
         className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
       >
         <h2 id="lock-confirm-title" className="font-headline text-[16px] font-semibold">
@@ -512,7 +539,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                 className="flex items-center justify-between px-3 py-1.5 rounded bg-dark-bg border border-dark-border text-[12px]"
               >
                 <span className="font-mono font-semibold">{name}</span>
-                <span className="text-loss-red font-medium">{item.label}</span>
+                <span className="text-loss font-medium">{item.label}</span>
               </li>
             );
           })}
@@ -523,16 +550,18 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
           onSubmit={(e) => {
             const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
             if (submitter?.value === 'confirm' && pendingConfirmLocks.length > 0) {
-              onLockAccounts(pendingConfirmLocks);
-              setSelectedDurations((prev) => {
-                const next = { ...prev };
-                for (const item of pendingConfirmLocks) {
-                  delete next[item.accountId];
-                }
-                return next;
+              const locksToSubmit = pendingConfirmLocks;
+              void onLockAccounts(locksToSubmit).then((ok) => {
+                if (!ok) return;
+                setSelectedDurations((prev) => {
+                  const next = { ...prev };
+                  for (const item of locksToSubmit) {
+                    delete next[item.accountId];
+                  }
+                  return next;
+                });
               });
             }
-            setPendingConfirmLocks([]);
           }}
         >
           <button
@@ -556,6 +585,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
       <dialog
         ref={autoLiqLockDialogRef}
         aria-labelledby="autoliq-lock-confirm-title"
+        onClose={() => setPendingAutoLiqLockAcc(null)}
         className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
       >
         <h2 id="autoliq-lock-confirm-title" className="font-headline text-[16px] font-semibold">
@@ -575,9 +605,8 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
           onSubmit={(e) => {
             const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
             if (submitter?.value === 'confirm' && pendingAutoLiqLockAcc) {
-              onUpdateAutoLiq({ accountId: pendingAutoLiqLockAcc.id, changesLocked: true });
+              void onUpdateAutoLiq({ accountId: pendingAutoLiqLockAcc.id, changesLocked: true });
             }
-            setPendingAutoLiqLockAcc(null);
           }}
         >
           <button

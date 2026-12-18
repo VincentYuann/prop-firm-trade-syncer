@@ -141,10 +141,18 @@ export function CockpitView({
   const [busyAction, setBusyAction] = useState<string | number | null>(null);
   const [groupError, setGroupError] = useState<string | null>(null);
   const [feedCollapsed, setFeedCollapsed] = useState<boolean>(false);
+  const [pendingFlattenAccount, setPendingFlattenAccount] = useState<{ id: number; label: string } | null>(null);
 
   const flattenDialogRef = useRef<HTMLDialogElement>(null);
+  const flattenAccountDialogRef = useRef<HTMLDialogElement>(null);
+  const liveModeDialogRef = useRef<HTMLDialogElement>(null);
   const leaderDialogRef = useRef<HTMLDialogElement>(null);
   const groupDialogRef = useRef<HTMLDialogElement>(null);
+
+  const isAccountConnected = (accountId: number) =>
+    state.connections.length === 0
+      ? state.connection.wsConnected
+      : state.connections.some((c) => c.wsConnected && c.accountIds.includes(accountId));
 
   const runAction = async (key: string | number, fn: () => Promise<boolean> | void) => {
     setBusyAction(key);
@@ -187,7 +195,11 @@ export function CockpitView({
   const filteredOrders: typeof state.orders = [];
 
   for (const o of state.orders) {
-    const isOpen = o.ordStatus === 'Working' || o.ordStatus === 'Accepted';
+    const isOpen =
+      o.ordStatus === 'Working' ||
+      o.ordStatus === 'PendingNew' ||
+      o.ordStatus === 'PendingReplace' ||
+      o.ordStatus === 'Suspended';
     if (isOpen) counts.Open += 1;
     else if (o.ordStatus === 'Filled') counts.Filled += 1;
     else if (o.ordStatus === 'Canceled') counts.Canceled += 1;
@@ -214,7 +226,7 @@ export function CockpitView({
             <span className="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
             <span>Manage groups</span>
           </button>
-          <div className="flex items-center gap-1.5" role="tablist" aria-label="Sync groups">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Sync groups">
             {state.groups.map((g) => {
               const isActive = g.id === activeGroup?.id;
               return (
@@ -276,7 +288,13 @@ export function CockpitView({
               type="button"
               aria-pressed={!state.dryRun}
               title="Send real mirrored orders to enabled follower accounts"
-              onClick={() => void onToggleDryRun(false)}
+              onClick={() => {
+                if (state.dryRun) {
+                  liveModeDialogRef.current?.showModal();
+                } else {
+                  void onToggleDryRun(false);
+                }
+              }}
               className={`px-2.5 py-0.5 rounded text-[12px] font-semibold transition-colors cursor-pointer ${
                 !state.dryRun
                   ? 'bg-profit-bg text-on-profit-bg'
@@ -337,7 +355,7 @@ export function CockpitView({
           <button
             type="button"
             onClick={() => void runAction('cancel-all', onCancelAllOrders)}
-            disabled={!state.connection.wsConnected || busyAction === 'cancel-all'}
+            disabled={!state.connection.wsConnected || counts.Open === 0 || busyAction === 'cancel-all'}
             aria-busy={busyAction === 'cancel-all'}
             className="inline-flex items-center justify-center h-7 px-2.5 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
           >
@@ -561,9 +579,12 @@ export function CockpitView({
                     <td className="pl-3 pr-6 py-2.5 text-right align-middle">
                       <button
                         type="button"
-                        disabled={openPositions.length === 0 || !state.connection.wsConnected || isAccountBusy}
+                        disabled={openPositions.length === 0 || !isAccountConnected(acc.id) || isAccountBusy}
                         aria-busy={isAccountBusy}
-                        onClick={() => void runAction(acc.id, () => onFlattenAccount(acc.id))}
+                        onClick={() => {
+                          setPendingFlattenAccount({ id: acc.id, label: acc.nickname || acc.name });
+                          flattenAccountDialogRef.current?.showModal();
+                        }}
                         className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border hover:bg-dark-surface-high text-[12px] font-semibold text-dark-on-surface disabled:opacity-40 cursor-pointer"
                       >
                         {isAccountBusy ? 'Flattening...' : 'Flatten'}
@@ -729,6 +750,87 @@ export function CockpitView({
             className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
           >
             Flatten All
+          </button>
+        </form>
+      </dialog>
+
+      <dialog
+        ref={flattenAccountDialogRef}
+        aria-labelledby="flatten-account-modal-title"
+        onClose={() => setPendingFlattenAccount(null)}
+        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
+      >
+        <h2 id="flatten-account-modal-title" className="font-headline text-[16px] font-semibold">
+          Flatten {pendingFlattenAccount?.label}?
+        </h2>
+        <p className="mt-2 text-[13px] text-dark-on-muted">
+          This will immediately liquidate all open Tradovate positions on{' '}
+          <strong className="font-mono text-dark-on-surface">{pendingFlattenAccount?.label}</strong>.
+        </p>
+        <form
+          method="dialog"
+          className="mt-4 flex justify-end gap-2"
+          onSubmit={(e) => {
+            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+            if (submitter?.value === 'confirm' && pendingFlattenAccount) {
+              const id = pendingFlattenAccount.id;
+              void runAction(id, () => onFlattenAccount(id));
+            }
+          }}
+        >
+          <button
+            type="submit"
+            value="cancel"
+            autoFocus
+            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            value="confirm"
+            className="px-3 py-1.5 rounded bg-flatten-red hover:bg-flatten-red-hover text-on-flatten-red text-[12px] font-semibold cursor-pointer"
+          >
+            Flatten Account
+          </button>
+        </form>
+      </dialog>
+
+      <dialog
+        ref={liveModeDialogRef}
+        aria-labelledby="live-mode-modal-title"
+        className="m-auto max-w-md w-[calc(100%-2rem)] p-5 rounded-md bg-dark-surface border border-dark-border text-dark-on-surface"
+      >
+        <h2 id="live-mode-modal-title" className="font-headline text-[16px] font-semibold">
+          Switch Copier to Live Mode?
+        </h2>
+        <p className="mt-2 text-[13px] text-dark-on-muted">
+          Live mode sends real mirrored orders to all enabled Follower accounts ({followingCount} active) whenever the Master places, modifies, or cancels an order.
+        </p>
+        <form
+          method="dialog"
+          className="mt-4 flex justify-end gap-2"
+          onSubmit={(e) => {
+            const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+            if (submitter?.value === 'confirm') {
+              void onToggleDryRun(false);
+            }
+          }}
+        >
+          <button
+            type="submit"
+            value="cancel"
+            autoFocus
+            className="px-3 py-1.5 rounded bg-dark-surface-high border border-dark-border text-[12px] font-semibold cursor-pointer"
+          >
+            Stay in Test
+          </button>
+          <button
+            type="submit"
+            value="confirm"
+            className="px-3 py-1.5 rounded bg-profit-bg text-on-profit-bg text-[12px] font-semibold cursor-pointer"
+          >
+            Enable Live Copying
           </button>
         </form>
       </dialog>

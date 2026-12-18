@@ -161,10 +161,10 @@ const DEFAULT_CONFIG: PersistedUiConfig = {
   dryRun: true,
   failsafe: true,
   risk: {
-    dllEnabled: true,
-    dllLimit: 1000,
-    dptEnabled: true,
-    dptTarget: 1500,
+    dllEnabled: false,
+    dllLimit: 0,
+    dptEnabled: false,
+    dptTarget: 0,
     intradayLocked: false,
     sessionLocked: false,
     lockReason: '',
@@ -172,7 +172,14 @@ const DEFAULT_CONFIG: PersistedUiConfig = {
 };
 
 function normalizeUiConfig(parsed: Partial<PersistedUiConfig>): PersistedUiConfig {
-  const risk: RiskConfig = { ...DEFAULT_CONFIG.risk, ...(parsed.risk ?? {}) };
+  const risk: RiskConfig = {
+    ...DEFAULT_CONFIG.risk,
+    ...(parsed.risk ?? {}),
+    dllEnabled: false,
+    dptEnabled: false,
+    sessionLocked: false,
+    lockReason: '',
+  };
   return {
     ...DEFAULT_CONFIG,
     ...parsed,
@@ -1689,15 +1696,14 @@ const server = http.createServer(async (req, res) => {
       }
       const key = accountConnectionKey.get(body.accountId);
       const entry = key ? clientsByKey.get(key) : undefined;
-      if (entry?.connected) {
-        const openPos = Array.from(positionsMap.values()).filter(
-          (p) => p.accountId === body.accountId && p.netPos !== 0,
-        );
-        const { succeeded, failed } = await flattenPositions(openPos);
-        pushLog(`[order] Liquidated ${succeeded}/${openPos.length} position(s) on account ${body.accountId}${failed ? ` (${failed} failed)` : ''}.`);
-      } else {
-        pushLog(`[order] Flatten requested for account ${body.accountId} (not connected).`);
+      if (!entry?.connected) {
+        throw new HttpError(400, `Account ${body.accountId} is not connected`);
       }
+      const openPos = Array.from(positionsMap.values()).filter(
+        (p) => p.accountId === body.accountId && p.netPos !== 0,
+      );
+      const { succeeded, failed } = await flattenPositions(openPos);
+      pushLog(`[order] Liquidated ${succeeded}/${openPos.length} position(s) on account ${body.accountId}${failed ? ` (${failed} failed)` : ''}.`);
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }

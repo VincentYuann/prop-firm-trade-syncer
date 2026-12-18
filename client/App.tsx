@@ -30,10 +30,10 @@ const INITIAL_STATE: AppState = {
   dryRun: true,
   failsafe: true,
   risk: {
-    dllEnabled: true,
-    dllLimit: 1000,
-    dptEnabled: true,
-    dptTarget: 1500,
+    dllEnabled: false,
+    dllLimit: 0,
+    dptEnabled: false,
+    dptTarget: 0,
     intradayLocked: false,
     sessionLocked: false,
     lockReason: '',
@@ -53,7 +53,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('cockpit');
   const [state, setState] = useState<AppState>(INITIAL_STATE);
   const [apiError, setApiError] = useState<string | null>(null);
-  const [localWsConnected, setLocalWsConnected] = useState<boolean>(true);
+  const [localWsConnected, setLocalWsConnected] = useState<boolean>(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     typeof window !== 'undefined' && window.localStorage.getItem('tradosynco-theme') === 'light'
@@ -128,7 +128,7 @@ export function App() {
     };
   }, []);
 
-  async function postJson(url: string, body: unknown = {}): Promise<boolean> {
+  async function postJsonState(url: string, body: unknown = {}): Promise<AppState | null> {
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -140,8 +140,9 @@ export function App() {
         const data = (await res.json()) as AppState & { started?: boolean };
         if (!data.started && data.connection) {
           setState(data);
+          return data;
         }
-        return true;
+        return state;
       }
 
       let message = `Request failed (${res.status})`;
@@ -152,11 +153,15 @@ export function App() {
       } catch {
       }
       setApiError(message);
-      return false;
+      return null;
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Network error communicating with local server.');
-      return false;
+      return null;
     }
+  }
+
+  async function postJson(url: string, body: unknown = {}): Promise<boolean> {
+    return (await postJsonState(url, body)) !== null;
   }
 
   return (
@@ -271,7 +276,7 @@ export function App() {
           <div className="flex-1 min-h-0 overflow-y-auto">
             <RiskView
               state={state}
-              onUpdateAutoLiq={(payload) => postJson('/api/risk/autoliq', payload)}
+              onUpdateAutoLiq={(payload) => postJsonState('/api/risk/autoliq', payload)}
               onLockAccounts={(locks) => postJson('/api/risk/lock-accounts', { locks })}
             />
           </div>

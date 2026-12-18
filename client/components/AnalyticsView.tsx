@@ -18,23 +18,30 @@ interface AnalyticsViewProps {
 
 type DateRangePreset = 'all' | 'today' | '7d' | '30d' | 'month';
 
+function toLocalDateStr(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function getDateRangeBounds(preset: DateRangePreset): { from: string | null; to: string | null } {
   if (preset === 'all') return { from: null, to: null };
   const now = new Date();
-  const to = now.toISOString().slice(0, 10);
+  const to = toLocalDateStr(now);
   if (preset === 'today') return { from: to, to };
   if (preset === '7d') {
     const d = new Date(now);
     d.setDate(d.getDate() - 6);
-    return { from: d.toISOString().slice(0, 10), to };
+    return { from: toLocalDateStr(d), to };
   }
   if (preset === '30d') {
     const d = new Date(now);
     d.setDate(d.getDate() - 29);
-    return { from: d.toISOString().slice(0, 10), to };
+    return { from: toLocalDateStr(d), to };
   }
   // 'month'
-  const firstOfMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
+  const firstOfMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
   return { from: firstOfMonth, to };
 }
 
