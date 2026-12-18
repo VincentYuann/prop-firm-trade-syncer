@@ -36,7 +36,6 @@ export interface SyncerConfig {
   followerAccountId: number;
   followerAccountName: string;
   ratio?: number;
-  dryRun?: boolean;
   failsafe?: boolean;
   failsafeDelayMs?: number;
   persistence?: SyncerPersistence;
@@ -59,7 +58,6 @@ interface MirroredOrderState {
 
 export class TradeSyncer {
   private readonly ratio: number;
-  private readonly dryRun: boolean;
   private readonly failsafe: boolean;
   private readonly failsafeDelayMs: number;
   private readonly persistence?: SyncerPersistence;
@@ -91,7 +89,6 @@ export class TradeSyncer {
     private readonly config: SyncerConfig,
   ) {
     this.ratio = config.ratio ?? 1;
-    this.dryRun = Boolean(config.dryRun);
     this.failsafe = config.failsafe ?? true;
     this.failsafeDelayMs = config.failsafeDelayMs ?? 500;
     this.persistence = config.persistence;
@@ -151,7 +148,7 @@ export class TradeSyncer {
     }
 
     console.log(
-      `[sync] Snapshot loaded (contracts=${this.contractNames.size}, baselineOrders=${this.baselineOrderIds.size}, hydrated=${this.mirrored.size}, mode=${this.dryRun ? 'DRY-RUN' : 'LIVE'})`,
+      `[sync] Snapshot loaded (contracts=${this.contractNames.size}, baselineOrders=${this.baselineOrderIds.size}, hydrated=${this.mirrored.size})`,
     );
 
     this.reconcileAfterSnapshot();
@@ -236,10 +233,6 @@ export class TradeSyncer {
         if (!masterOrder || TERMINAL_ORDER_STATUSES.has(masterOrder.ordStatus)) {
           const state = this.mirrored.get(masterId);
           if (state?.canceled) continue;
-          if (this.dryRun) {
-            console.log(`[dry-run] [reconcile] Canceling orphaned followerOrder=${fOrder.id} (masterOrder=${masterId})`);
-            continue;
-          }
           console.warn(`[reconcile] Canceling orphaned followerOrder=${fOrder.id} (masterOrder=${masterId} status=${masterOrder?.ordStatus ?? 'missing'})`);
           void this.client
             .request<OrderCommandResult>('order/cancelorder', {
@@ -584,14 +577,6 @@ export class TradeSyncer {
     if (params.price !== undefined) payload.price = params.price;
     if (params.stopPrice !== undefined) payload.stopPrice = params.stopPrice;
 
-    if (this.dryRun) {
-      state.followerOrderId = -state.masterOrderId;
-      state.lastSent = { ...params };
-      this.persistState(state);
-      console.log(`[dry-run] order/placeorder ->`, JSON.stringify(payload));
-      return;
-    }
-
     const sendStartedAt = performance.now();
 
     const res = await this.client.request<{ orderId?: number; failureReason?: string; failureText?: string }>(
@@ -638,13 +623,6 @@ export class TradeSyncer {
     if (params.price !== undefined) payload.price = params.price;
     if (params.stopPrice !== undefined) payload.stopPrice = params.stopPrice;
 
-    if (this.dryRun) {
-      state.lastSent = { ...params };
-      this.persistState(state);
-      console.log(`[dry-run] order/modifyorder ->`, JSON.stringify(payload));
-      return;
-    }
-
     const sendStartedAt = performance.now();
 
     const res = await this.client.request<{ failureReason?: string; failureText?: string }>(
@@ -669,13 +647,6 @@ export class TradeSyncer {
       orderId: state.followerOrderId,
       isAutomated: true,
     };
-
-    if (this.dryRun) {
-      state.canceled = true;
-      this.persistState(state);
-      console.log(`[dry-run] order/cancelorder ->`, JSON.stringify(payload));
-      return;
-    }
 
     const sendStartedAt = performance.now();
 
@@ -755,10 +726,6 @@ export class TradeSyncer {
     for (const fOrder of this.followerOrders.values()) {
       if (fOrder.contractId !== contractId || canceledIds.has(fOrder.id)) continue;
       if (!ACTIVE_ORDER_STATUSES.has(fOrder.ordStatus)) continue;
-      if (this.dryRun) {
-        console.log(`[dry-run] [failsafe] order/cancelorder orphaned followerOrder=${fOrder.id}`);
-        continue;
-      }
       await this.client
         .request<OrderCommandResult>('order/cancelorder', {
           orderId: fOrder.id,
@@ -782,14 +749,6 @@ export class TradeSyncer {
       admin: false,
       isAutomated: true,
     };
-
-    if (this.dryRun) {
-      console.log(
-        `[dry-run] [failsafe] Master flat on ${symbol} while Follower netPos=${followerNet} -> order/liquidateposition`,
-        JSON.stringify(payload),
-      );
-      return;
-    }
 
     console.warn(
       `[failsafe] Master flat on ${symbol} while Follower netPos=${followerNet} — liquidating ${this.config.followerAccountName}!`,

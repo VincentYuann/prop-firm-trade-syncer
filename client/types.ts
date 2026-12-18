@@ -100,7 +100,6 @@ export interface AppState {
   orders: OrderView[];
   groups: SyncGroup[];
   activeGroupId: string;
-  dryRun: boolean;
   failsafe: boolean;
   risk: RiskConfig;
   logs: Array<{ time: string; message: string }>;

@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnalyticsView } from './components/AnalyticsView';
 import { CalendarView } from './components/CalendarView';
 import { CockpitView } from './components/CockpitView';
 import { ConnectionsView } from './components/ConnectionsView';
 import { RiskView } from './components/RiskView';
 import { Sidebar } from './components/Sidebar';
-import { AlertBanner } from './components/ui/AlertBanner';
 import type { AppState, NavTab } from './types';
 
 const INITIAL_STATE: AppState = {
@@ -27,7 +26,6 @@ const INITIAL_STATE: AppState = {
   orders: [],
   groups: [{ id: 'default', name: 'default', leaderAccountId: null, followers: {} }],
   activeGroupId: 'default',
-  dryRun: true,
   failsafe: true,
   risk: {
     dllEnabled: false,
@@ -54,6 +52,7 @@ export function App() {
   const [state, setState] = useState<AppState>(INITIAL_STATE);
   const [apiError, setApiError] = useState<string | null>(null);
   const [localWsConnected, setLocalWsConnected] = useState<boolean>(false);
+  const [retryingConnection, setRetryingConnection] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     typeof window !== 'undefined' && window.localStorage.getItem('tradosynco-theme') === 'light'
@@ -71,35 +70,51 @@ export function App() {
     }
   }, [theme]);
 
+  const retryConnectionRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     let cancelled = false;
 
-    fetch('/api/state')
-      .then(async (r) => {
-        if (!r.ok) {
-          throw new Error(`Failed to load state (${r.status})`);
-        }
-        return (await r.json()) as AppState;
-      })
-      .then((data: AppState) => {
-        if (!cancelled) setState(data);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setApiError(err instanceof Error ? err.message : 'Unable to reach local SyncDesk server.');
-        }
-      });
+    const loadInitialState = () => {
+      fetch('/api/state')
+        .then(async (r) => {
+          if (!r.ok) {
+            throw new Error(`Failed to load state (${r.status})`);
+          }
+          return (await r.json()) as AppState;
+        })
+        .then((data: AppState) => {
+          if (!cancelled) {
+            setState(data);
+            setApiError(null);
+          }
+        })
+        .catch(() => {
+          // Local WS status strip already surfaces backend reachability.
+        });
+    };
+
+    loadInitialState();
 
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connectWs = () => {
       if (cancelled) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       ws.onopen = () => {
         if (!cancelled) {
           setLocalWsConnected(true);
+          setRetryingConnection(false);
+          setApiError(null);
         }
       };
       ws.onmessage = (evt) => {
@@ -114,15 +129,23 @@ export function App() {
       ws.onclose = () => {
         if (!cancelled) {
           setLocalWsConnected(false);
+          setRetryingConnection(false);
           reconnectTimer = setTimeout(connectWs, 3000);
         }
       };
+    };
+
+    retryConnectionRef.current = () => {
+      setRetryingConnection(true);
+      loadInitialState();
+      connectWs();
     };
 
     connectWs();
 
     return () => {
       cancelled = true;
+      retryConnectionRef.current = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
@@ -146,16 +169,27 @@ export function App() {
       }
 
       let message = `Request failed (${res.status})`;
+      let hasJsonError = false;
       try {
         const errBody = (await res.json()) as { error?: string; message?: string };
-        if (errBody.error) message = errBody.error;
-        else if (errBody.message) message = errBody.message;
+        if (errBody.error) {
+          message = errBody.error;
+          hasJsonError = true;
+        } else if (errBody.message) {
+          message = errBody.message;
+          hasJsonError = true;
+        }
       } catch {
+      }
+      if (!localWsConnected && !hasJsonError) {
+        return null;
       }
       setApiError(message);
       return null;
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Network error communicating with local server.');
+      if (localWsConnected) {
+        setApiError(err instanceof Error ? err.message : 'Network error communicating with local server.');
+      }
       return null;
     }
   }
@@ -202,15 +236,6 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!localWsConnected && (
-              <span
-                role="status"
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-flatten-red/15 border border-loss/40 font-mono text-[11px] font-semibold text-loss"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-loss" aria-hidden="true" />
-                Local /ws Disconnected
-              </span>
-            )}
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -226,18 +251,49 @@ export function App() {
           </div>
         </header>
 
-        {(apiError || !localWsConnected) && (
-          <div className="px-4 md:px-6 pt-3 shrink-0 flex flex-col gap-2">
-            {apiError && (
-              <AlertBanner actionLabel="Dismiss" onAction={() => setApiError(null)}>
-                {apiError}
-              </AlertBanner>
-            )}
-            {!localWsConnected && (
-              <AlertBanner>
-                Lost connection to local SyncDesk server (/ws). Reconnecting...
-              </AlertBanner>
-            )}
+        {!localWsConnected && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="shrink-0 px-4 md:px-6 py-2 bg-dark-surface border-b border-loss/40 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 text-[12px]">
+              <span className="w-2 h-2 rounded-full bg-loss shrink-0" aria-hidden="true" />
+              <span className="font-semibold text-loss shrink-0">Local server offline</span>
+              <span className="text-dark-on-muted truncate">
+                SyncDesk backend (127.0.0.1:3847) is not responding — Tradovate logins and sync resume automatically once it is running.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={retryingConnection}
+              onClick={() => retryConnectionRef.current?.()}
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-dark-surface-high border border-dark-border hover:border-loss/50 text-[12px] font-medium text-dark-on-surface disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">refresh</span>
+              {retryingConnection ? 'Retrying...' : 'Retry now'}
+            </button>
+          </div>
+        )}
+
+        {localWsConnected && apiError && (
+          <div
+            role="alert"
+            className="shrink-0 px-4 md:px-6 py-2 bg-dark-surface border-b border-loss/40 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 text-[12px]">
+              <span className="material-symbols-outlined text-[16px] text-loss shrink-0" aria-hidden="true">
+                error
+              </span>
+              <span className="text-dark-on-surface truncate">{apiError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApiError(null)}
+              className="inline-flex items-center h-7 px-2.5 rounded bg-dark-surface-high border border-dark-border hover:border-loss/50 text-[12px] font-medium text-dark-on-surface cursor-pointer transition-colors shrink-0"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -247,7 +303,6 @@ export function App() {
             onSelectGroup={(groupId) => postJson('/api/groups/select', { groupId })}
             onCreateGroup={(name) => postJson('/api/groups', { name })}
             onDeleteGroup={(groupId) => postJson('/api/groups/delete', { groupId })}
-            onToggleDryRun={(dryRun) => postJson('/api/sync/config', { dryRun })}
             onChangeLeader={(leaderAccountId) => postJson('/api/sync/config', { leaderAccountId })}
             onToggleFollower={(accountId, enabled) =>
               postJson('/api/sync/config', { followerUpdate: { accountId, enabled } })

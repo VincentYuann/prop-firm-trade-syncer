@@ -142,7 +142,6 @@ interface PersistedUiConfig {
   nicknames: Record<number, string>;
   groups: SyncGroup[];
   activeGroupId: string;
-  dryRun: boolean;
   failsafe: boolean;
   risk: RiskConfig;
 }
@@ -158,7 +157,6 @@ const DEFAULT_CONFIG: PersistedUiConfig = {
     },
   ],
   activeGroupId: 'default',
-  dryRun: true,
   failsafe: true,
   risk: {
     dllEnabled: false,
@@ -517,7 +515,6 @@ function rebuildSyncers(): void {
         followerAccountId: follower.id,
         followerAccountName: follower.name,
         ratio: settings.ratio,
-        dryRun: uiConfig.dryRun,
         failsafe: uiConfig.failsafe,
         persistence: syncerStore,
       }),
@@ -612,7 +609,6 @@ function buildStatePayload() {
     orders,
     groups: uiConfig.groups,
     activeGroupId: uiConfig.activeGroupId,
-    dryRun: uiConfig.dryRun,
     failsafe: uiConfig.failsafe,
     risk: uiConfig.risk,
     logs: eventLogs.slice(0, 40),
@@ -1145,6 +1141,7 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
     const existingKey = getConnectionKey(existing);
     authConnectingKeys.add(existingKey);
     broadcastState();
+    let shouldAutoLogin = false;
     try {
       const report = await validateTradovateToken(existing.env, existing.accessToken, {
         restBaseUrl: existing.restBaseUrl,
@@ -1159,12 +1156,15 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
       pushLog(`[auth] Saved token invalid (${existingKey}): ${msg}`);
       const creds = savedCredentialsByKey[existingKey];
       if (creds?.username && creds?.password) {
-        lastAutoRefreshByKey.set(existingKey, Date.now());
-        pushLog(`[auth] Auto-logging in (${existingKey}) with saved credentials...`);
-        void connectRefreshSession(existingKey);
+        shouldAutoLogin = true;
       }
     } finally {
       authConnectingKeys.delete(existingKey);
+    }
+    if (shouldAutoLogin) {
+      lastAutoRefreshByKey.set(existingKey, Date.now());
+      pushLog(`[auth] Auto-logging in (${existingKey}) with saved credentials...`);
+      void connectRefreshSession(existingKey);
     }
   }
 
@@ -1414,7 +1414,6 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/sync/config') {
       const body = await readJsonBody<{
-        dryRun?: boolean;
         failsafe?: boolean;
         leaderAccountId?: number;
         unfollowAll?: boolean;
@@ -1439,7 +1438,6 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      if (typeof body.dryRun === 'boolean') uiConfig.dryRun = body.dryRun;
       if (typeof body.failsafe === 'boolean') uiConfig.failsafe = body.failsafe;
 
       const group = getActiveGroup();

@@ -12,7 +12,6 @@ interface CockpitViewProps {
   onSelectGroup: (groupId: string) => Promise<boolean> | void;
   onCreateGroup: (name: string) => Promise<boolean> | void;
   onDeleteGroup: (groupId: string) => Promise<boolean> | void;
-  onToggleDryRun: (dryRun: boolean) => Promise<boolean> | void;
   onChangeLeader: (accountId: number) => Promise<boolean> | void;
   onToggleFollower: (accountId: number, enabled: boolean) => Promise<boolean> | void;
   onChangeRatio: (accountId: number, ratio: number) => Promise<boolean> | void;
@@ -123,7 +122,6 @@ export function CockpitView({
   onSelectGroup,
   onCreateGroup,
   onDeleteGroup,
-  onToggleDryRun,
   onChangeLeader,
   onToggleFollower,
   onChangeRatio,
@@ -146,7 +144,6 @@ export function CockpitView({
 
   const flattenDialogRef = useRef<HTMLDialogElement>(null);
   const flattenAccountDialogRef = useRef<HTMLDialogElement>(null);
-  const liveModeDialogRef = useRef<HTMLDialogElement>(null);
   const leaderDialogRef = useRef<HTMLDialogElement>(null);
   const groupDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -166,6 +163,7 @@ export function CockpitView({
 
   const activeGroup = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
   const leaderId = activeGroup?.leaderAccountId ?? null;
+  const leaderAccount = state.accounts.find((a) => a.id === leaderId) ?? null;
 
   const fmtUsd = (val: number, showPlus = false) => formatUsd(val, { showPlus });
 
@@ -278,51 +276,8 @@ export function CockpitView({
       </div>
 
       <div className="px-6 py-2 bg-dark-bg border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-[12px] font-semibold text-dark-on-muted">Copier:</span>
-          <div
-            className="inline-flex items-center rounded bg-dark-surface border border-dark-border p-0.5"
-            role="group"
-            aria-label="Copier execution mode"
-          >
-            <button
-              type="button"
-              aria-pressed={!state.dryRun}
-              title="Send real mirrored orders to enabled follower accounts"
-              onClick={() => {
-                if (state.dryRun) {
-                  liveModeDialogRef.current?.showModal();
-                } else {
-                  void onToggleDryRun(false);
-                }
-              }}
-              className={`px-2.5 py-0.5 rounded text-[12px] font-semibold transition-colors cursor-pointer ${
-                !state.dryRun
-                  ? 'bg-profit-bg text-on-profit-bg'
-                  : 'text-dark-on-muted hover:text-dark-on-surface'
-              }`}
-            >
-              Live
-            </button>
-            <button
-              type="button"
-              aria-pressed={state.dryRun}
-              title="Test mode: log what would copy without sending orders to followers"
-              onClick={() => void onToggleDryRun(true)}
-              className={`px-2.5 py-0.5 rounded text-[12px] font-semibold transition-colors cursor-pointer ${
-                state.dryRun
-                  ? 'bg-master-gold/20 text-master-gold'
-                  : 'text-dark-on-muted hover:text-dark-on-surface'
-              }`}
-            >
-              Test (Dry-Run)
-            </button>
-          </div>
-          <span className="text-[12px] text-dark-on-muted hidden md:inline">
-            {state.dryRun ? 'Log only — no orders sent to followers' : 'Sending real orders to followers'}
-          </span>
-
-          {!state.connection.wsConnected && (
+        <div className="flex items-center gap-2.5 min-w-0">
+          {!state.connection.wsConnected ? (
             <button
               type="button"
               onClick={onNavigateConnections}
@@ -331,6 +286,27 @@ export function CockpitView({
               <span className="material-symbols-outlined text-[15px]" aria-hidden="true">cable</span>
               <span>Connect Tradovate</span>
             </button>
+          ) : leaderAccount ? (
+            <div className="flex items-center gap-2 min-w-0 text-[12px]">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  followingCount > 0 ? 'bg-profit' : 'bg-dark-on-muted'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="font-semibold text-dark-on-surface shrink-0">
+                {followingCount > 0 ? 'Syncing' : 'Ready'}
+              </span>
+              <span className="text-dark-on-muted truncate">
+                <span className="font-mono text-dark-on-surface">{formatAccountLabel(leaderAccount)}</span>
+                {' → '}
+                {followingCount === 1 ? '1 follower' : `${followingCount} followers`}
+              </span>
+            </div>
+          ) : (
+            <span className="text-[12px] text-dark-on-muted">
+              Select a leader account to begin copying
+            </span>
           )}
         </div>
 
@@ -745,17 +721,6 @@ export function CockpitView({
             void runAction(id, () => onFlattenAccount(id));
           }
         }}
-      />
-
-      <ConfirmDialog
-        dialogRef={liveModeDialogRef}
-        titleId="live-mode-modal-title"
-        title="Switch Copier to Live Mode?"
-        description={`Live mode sends real mirrored orders to all enabled Follower accounts (${followingCount} active) whenever the Master places, modifies, or cancels an order.`}
-        cancelLabel="Stay in Test"
-        confirmLabel="Enable Live Copying"
-        confirmTone="profit"
-        onConfirm={() => void onToggleDryRun(false)}
       />
 
       <dialog
