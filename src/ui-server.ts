@@ -106,7 +106,7 @@ function getChicagoParts(epochMs: number): {
 function getNext1700CtEpochMs(nowMs = Date.now()): number {
   for (let dayOffset = 0; dayOffset <= 1; dayOffset++) {
     const ref = getChicagoParts(nowMs + dayOffset * 24 * 60 * 60_000);
-    const guessUtc = Date.UTC(ref.year, ref.month - 1, dayOffset ? ref.day : ref.day, 23, 0, 0);
+    const guessUtc = Date.UTC(ref.year, ref.month - 1, ref.day, 23, 0, 0);
     const atGuess = getChicagoParts(guessUtc);
     const deltaMs =
       (17 - atGuess.hour) * 3_600_000 - atGuess.minute * 60_000 - atGuess.second * 1_000;
@@ -427,6 +427,7 @@ async function refreshAccountLockoutStatuses(): Promise<void> {
           statuses?: Array<{
             accountId?: number;
             locked?: boolean;
+            endTime?: string | null;
             expirationTime?: string | null;
             lockedUntil?: string | null;
           }>;
@@ -436,7 +437,7 @@ async function refreshAccountLockoutStatuses(): Promise<void> {
           if (typeof s.accountId === 'number') {
             lockoutStatusMap.set(s.accountId, {
               locked: Boolean(s.locked),
-              expirationTime: s.expirationTime ?? s.lockedUntil ?? null,
+              expirationTime: s.endTime ?? s.expirationTime ?? s.lockedUntil ?? null,
             });
             updated = true;
           }
@@ -627,6 +628,10 @@ function broadcastState(): void {
   }, 50);
 }
 
+function isOrderCommandSuccess(res: { failureReason?: string; failureText?: string } | undefined): boolean {
+  return (!res?.failureReason || res.failureReason === 'Success') && !res?.failureText;
+}
+
 async function flattenPositions(positions: TradovatePosition[]): Promise<{ succeeded: number; failed: number }> {
   if (positions.length === 0) {
     return { succeeded: 0, failed: 0 };
@@ -642,13 +647,14 @@ async function flattenPositions(positions: TradovatePosition[]): Promise<{ succe
         accountId: pos.accountId,
         contractId: pos.contractId,
         admin: false,
+        isAutomated: true,
       });
     }),
   );
   let succeeded = 0;
   let failed = 0;
   for (const r of results) {
-    if (r.status === 'fulfilled' && !r.value?.failureReason && !r.value?.failureText) {
+    if (r.status === 'fulfilled' && isOrderCommandSuccess(r.value)) {
       succeeded++;
     } else {
       failed++;
@@ -713,10 +719,12 @@ function ingestSnapshot(connectionKey: string, snapshot: SyncSnapshotData): void
     if (o.id) ordersMap.set(o.id, o);
   }
   for (const al of snapshot.userAccountAutoLiqs ?? []) {
-    if (al.accountId) autoLiqMap.set(al.accountId, al);
+    const accountId = al.accountId ?? al.id;
+    if (accountId) autoLiqMap.set(accountId, al);
   }
   for (const rs of snapshot.accountRiskStatuses ?? []) {
-    if (rs.accountId) riskStatusMap.set(rs.accountId, rs);
+    const accountId = rs.accountId ?? rs.id;
+    if (accountId) riskStatusMap.set(accountId, rs);
   }
 
   if (snapshot.products?.length) {
@@ -801,19 +809,25 @@ function handleProps(connectionKey: string, event: TradovatePropsEvent): void {
       const prev = orderVersionsMap.get(e.orderId);
       orderVersionsMap.set(e.orderId, { ...prev, ...(e as unknown as TradovateOrderVersion) });
     }
-  } else if (event.entityType === 'accountRiskStatus' && typeof e.accountId === 'number') {
-    if (isDeleted) {
-      riskStatusMap.delete(e.accountId);
-    } else {
-      const prev = riskStatusMap.get(e.accountId);
-      riskStatusMap.set(e.accountId, { ...prev, ...(e as unknown as TradovateRiskStatus) });
+  } else if (event.entityType === 'accountRiskStatus') {
+    const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
+    if (accountId !== null) {
+      if (isDeleted) {
+        riskStatusMap.delete(accountId);
+      } else {
+        const prev = riskStatusMap.get(accountId);
+        riskStatusMap.set(accountId, { ...prev, ...(e as unknown as TradovateRiskStatus) });
+      }
     }
-  } else if (event.entityType === 'userAccountAutoLiq' && typeof e.accountId === 'number') {
-    if (isDeleted) {
-      autoLiqMap.delete(e.accountId);
-    } else {
-      const prev = autoLiqMap.get(e.accountId);
-      autoLiqMap.set(e.accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
+  } else if (event.entityType === 'userAccountAutoLiq') {
+    const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
+    if (accountId !== null) {
+      if (isDeleted) {
+        autoLiqMap.delete(accountId);
+      } else {
+        const prev = autoLiqMap.get(accountId);
+        autoLiqMap.set(accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
+      }
     }
   } else if (event.entityType === 'contract' && typeof e.id === 'number') {
     if (isDeleted) {
@@ -1536,9 +1550,8 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/orders/cancel-all') {
       if (Array.from(clientsByKey.values()).some((c) => c.connected)) {
-        const working = Array.from(ordersMap.values()).filter(
-          (o) => o.ordStatus === 'Working' || o.ordStatus === 'Accepted',
-        );
+        const cancelableStatuses = new Set(['Working', 'PendingNew', 'PendingReplace', 'Suspended']);
+        const working = Array.from(ordersMap.values()).filter((o) => cancelableStatuses.has(o.ordStatus));
         const results = await Promise.allSettled(
           working.map((o) => {
             const key = accountConnectionKey.get(o.accountId);
@@ -1548,13 +1561,14 @@ const server = http.createServer(async (req, res) => {
             }
             return entry.ws.request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
               orderId: o.id,
+              isAutomated: true,
             });
           }),
         );
         let succeeded = 0;
         let failed = 0;
         for (const r of results) {
-          if (r.status === 'fulfilled' && !r.value?.failureReason && !r.value?.failureText) {
+          if (r.status === 'fulfilled' && isOrderCommandSuccess(r.value)) {
             succeeded++;
           } else {
             failed++;

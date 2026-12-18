@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import WebSocket from 'ws';
-import { getRestBaseUrl, getWsUrl, maskToken } from './auth.js';
+import { getRestBaseUrl, getWsUrl, maskToken, renewAccessToken } from './auth.js';
 import type { SavedTokenFile, TradovateAccount, TradovateEnv } from '../types.js';
 
 interface RenewResponse {
@@ -43,29 +43,13 @@ async function fetchAccounts(restBaseUrl: string, token: string): Promise<Tradov
 }
 
 async function renewToken(restBaseUrl: string, token: string): Promise<RenewResponse | null> {
-  const url = `${restBaseUrl}/auth/renewaccesstoken`;
-  let res = await fetch(url, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-    },
-  });
-
-  if (res.status === 405) {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
-    });
+  try {
+    const res = await renewAccessToken(restBaseUrl, token);
+    if (res.status < 200 || res.status >= 300 || res.errorText || !res.accessToken) return null;
+    return { accessToken: res.accessToken, expirationTime: res.expirationTime };
+  } catch {
+    return null;
   }
-
-  if (!res.ok) return null;
-  const data = (await res.json().catch(() => null)) as RenewResponse | null;
-  if (!data || data.errorText || !data.accessToken) return null;
-  return data;
 }
 
 function testWebSocketSmoke(

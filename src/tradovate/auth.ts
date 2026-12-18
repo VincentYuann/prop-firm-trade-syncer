@@ -404,3 +404,33 @@ export async function captureTokenWithPlaywright(options: {
     });
   });
 }
+
+export interface RenewTokenResult {
+  status: number;
+  accessToken?: string;
+  expirationTime?: string;
+  errorText?: string;
+}
+
+export async function renewAccessToken(restBaseUrl: string, token: string): Promise<RenewTokenResult> {
+  const url = `${restBaseUrl}/auth/renewaccesstoken`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  };
+  let res = await fetch(url, { method: 'GET', headers });
+  if (res.status === 405) {
+    res = await fetch(url, { method: 'POST', headers });
+  }
+  const data = (await res.json().catch(() => null)) as {
+    accessToken?: string;
+    expirationTime?: string;
+    errorText?: string;
+  } | null;
+  return {
+    status: res.status,
+    accessToken: data?.accessToken,
+    expirationTime: data?.expirationTime,
+    errorText: data?.errorText,
+  };
+}

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 const dbCache = new Map<string, DatabaseSync>();
 
 export function getDatabase(rootDir: string): DatabaseSync {
-  const dbPath = path.join(rootDir, 'tradosynco.db');
+  const dbPath = path.resolve(rootDir, 'tradosynco.db');
   const existing = dbCache.get(dbPath);
   if (existing) return existing;
 
@@ -147,7 +147,7 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 export function closeDatabase(rootDir: string): void {
-  const dbPath = path.join(rootDir, 'tradosynco.db');
+  const dbPath = path.resolve(rootDir, 'tradosynco.db');
   const db = dbCache.get(dbPath);
   if (db) {
     try {

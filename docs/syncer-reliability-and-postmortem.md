@@ -46,10 +46,10 @@ Verified directly against `https://api.tradovate.com/` (Conventions & WebSockets
   * Added `copier_order_map` to persist `master_order_id <-> follower_order_id`, `filled_copied_qty`, `canceled`, and `last_sent_json` across restarts/reconnects.
   * Added `order_audit_log` to record all `order`, `orderVersion`, and `executionReport` events for both Master and Follower accounts.
 * **Order Tagging (`src/tradovate/syncer.ts`):**
-  * `placeFollowerOrder` tags every copied order with `text: "tradosynco:<masterOrderId>"` (and `isAutomated: true`, leaving `customTag50` unset).
+  * `placeFollowerOrder` and `modifyFollowerOrder` tag every copied order with both `clOrdId` and `text` set to `"tradosynco:<masterOrderId>"` (and `isAutomated: true`, leaving `customTag50` unset).
 * **Snapshot Reconciliation (`src/tradovate/syncer.ts`):**
   * Hydrates `mirrored` from `copier_order_map` on construction and excludes hydrated master orders from `baselineOrderIds`.
-  * On every `sync` snapshot, re-evaluates hydrated orders and cancels any orphaned working follower orders tagged `tradosynco:<masterId>` whose master order is missing or in a terminal state (`Filled`, `Canceled`, `Completed`, `Expired`, `Rejected`, `DoneForDay`).
+  * On every `sync` snapshot, re-evaluates hydrated orders and cancels any orphaned working follower orders tagged `tradosynco:<masterId>` whose master order is missing or in a terminal state (`Filled`, `Canceled`, `Completed`, `Expired`, `Rejected`).
 * **Always-On Flat-Position Failsafe (`src/tradovate/syncer.ts`):**
   * Triggers `scheduleFlatFailsafe(contractId)` whenever `masterNet === 0 && followerNet !== 0`—on `sync` snapshot, on `followerPositions` updates, and on `masterPositions` updates.
 * **Server Wiring & Tests (`src/ui-server.ts`, `tests/syncer.test.ts`):**

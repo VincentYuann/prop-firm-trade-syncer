@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
-import { maskToken } from './auth.js';
+import { maskToken, renewAccessToken } from './auth.js';
 import type { SyncSnapshotData, TradovateContract, TradovatePropsEvent } from '../types.js';
 
 export interface ITradovateClient extends EventEmitter {
@@ -213,6 +213,12 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
 
           if (frame.e === 'props' && frame.d && typeof frame.d === 'object') {
             this.emit('props', frame.d as TradovatePropsEvent);
+          } else if (frame.e === 'shutdown' && frame.d && typeof frame.d === 'object') {
+            const shutdown = frame.d as { reasonCode?: string; reason?: string };
+            console.warn(
+              `[ws] Server shutdown notice (${shutdown.reasonCode ?? 'unknown'}${shutdown.reason ? `: ${shutdown.reason}` : ''})`,
+            );
+            this.emit('shutdown', shutdown);
           }
         }
       });
@@ -276,7 +282,10 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
 
     this.heartbeatTimer = setInterval(() => {
       if (this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send('[]');
+        try {
+          this.ws.send('[]');
+        } catch {
+        }
       }
     }, HEARTBEAT_MS);
 
@@ -325,41 +334,18 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
   private async performTokenRenewal(): Promise<void> {
     if (this.closedManually) return;
     try {
-      const url = `${this.options.restBaseUrl}/auth/renewaccesstoken`;
-      let res = await fetch(url, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${this.options.accessToken}`,
-          Accept: 'application/json',
-        },
-      });
+      const data = await renewAccessToken(this.options.restBaseUrl, this.options.accessToken);
       if (this.closedManually) return;
-      if (res.status === 405) {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${this.options.accessToken}`,
-            Accept: 'application/json',
-          },
-        });
-        if (this.closedManually) return;
-      }
-      if (res.status === 401) {
+      if (data.status === 401) {
         this.triggerAuthExpired('Token renewal returned HTTP 401');
         return;
       }
-      if (!res.ok) {
-        console.warn(`[ws] Token renewal returned HTTP ${res.status}; retrying in 2m.`);
+      if (data.status < 200 || data.status >= 300) {
+        console.warn(`[ws] Token renewal returned HTTP ${data.status}; retrying in 2m.`);
         this.renewTimer = setTimeout(() => void this.performTokenRenewal(), 120_000);
         return;
       }
-      const data = (await res.json()) as {
-        accessToken?: string;
-        expirationTime?: string;
-        errorText?: string;
-      };
-      if (this.closedManually) return;
-      if (data?.errorText) {
+      if (data.errorText) {
         console.warn(`[ws] Token renewal returned errorText: ${data.errorText}`);
         if (/expired|unauthorized|invalid/i.test(data.errorText)) {
           this.triggerAuthExpired(`Token renewal errorText: ${data.errorText}`);
@@ -368,7 +354,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
         }
         return;
       }
-      if (data?.accessToken) {
+      if (data.accessToken) {
         this.options.accessToken = data.accessToken;
         this.options.expirationTime = data.expirationTime ?? null;
         this.options.onTokenRenewed?.(data.accessToken, this.options.expirationTime);

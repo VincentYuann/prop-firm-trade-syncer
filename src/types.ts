@@ -44,8 +44,32 @@ export interface SavedTokenStore {
 }
 
 export type OrderAction = 'Buy' | 'Sell';
-export type OrderType = 'Market' | 'Limit' | 'Stop' | 'StopLimit';
-export type TimeInForce = 'Day' | 'GTC' | 'IOC' | 'FOK';
+export type OrderType =
+  | 'Market'
+  | 'Limit'
+  | 'Stop'
+  | 'StopLimit'
+  | 'LimitIfTouched'
+  | 'MIT'
+  | 'MarketLimit'
+  | 'MarketStopWithProtection'
+  | 'MarketWithProtection'
+  | 'QTS'
+  | 'TrailingStop'
+  | 'TrailingStopLimit';
+export type TimeInForce = 'Day' | 'GTC' | 'IOC' | 'FOK' | 'GTD';
+export type OrderStatus =
+  | 'Canceled'
+  | 'Completed'
+  | 'Expired'
+  | 'Filled'
+  | 'PendingCancel'
+  | 'PendingNew'
+  | 'PendingReplace'
+  | 'Rejected'
+  | 'Suspended'
+  | 'Unknown'
+  | 'Working';
 
 export interface TradovateOrder {
   id: number;
@@ -115,7 +139,7 @@ export interface TradovateAutoLiq {
 
 export interface TradovateRiskStatus {
   id?: number;
-  accountId: number;
+  accountId?: number;
   adminAlert?: boolean;
   adminAction?: string;
   liquidateOnly?: boolean;

@@ -203,6 +203,7 @@ describe('TradeSyncer (Design A)', () => {
           accountId: 200,
           contractId: 555,
           admin: false,
+          isAutomated: true,
         },
       },
     ]);
@@ -355,6 +356,7 @@ describe('TradeSyncer (Design A)', () => {
           accountId: 200,
           contractId: 555,
           admin: false,
+          isAutomated: true,
         },
       },
     ]);
@@ -564,6 +566,7 @@ describe('TradeSyncer (Design A)', () => {
       await flush();
 
       const placeCall = client1.sent.find((s) => s.endpoint === 'order/placeorder');
+      expect(placeCall?.body.clOrdId).toBe('tradosynco:80');
       expect(placeCall?.body.text).toBe('tradosynco:80');
       expect(placeCall?.body.customTag50).toBeUndefined();
       syncer1.stop();
@@ -653,7 +656,7 @@ describe('TradeSyncer (Design A)', () => {
           orderQty: 6,
           price: 27571.25,
           ordStatus: 'Working',
-          text: 'tradosynco:88',
+          clOrdId: 'tradosynco:88',
         },
       ],
       positions: [],
@@ -693,7 +696,47 @@ describe('TradeSyncer (Design A)', () => {
 
     const liqCall = client.sent.find((s) => s.endpoint === 'order/liquidateposition');
     expect(liqCall).toBeDefined();
-    expect(liqCall?.body).toEqual({ accountId: 200, contractId: 555, admin: false });
+    expect(liqCall?.body).toEqual({ accountId: 200, contractId: 555, admin: false, isAutomated: true });
+    syncer.stop();
+  });
+
+  it('treats failureReason === "Success" as success on order/placeorder and order/cancelorder', async () => {
+    const client = new MockTradovateClient();
+    client.nextResponses.set('order/placeorder', { orderId: 9123, failureReason: 'Success' });
+    const syncer = new TradeSyncer(client, baseConfig);
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH7' }],
+      orders: [],
+      positions: [],
+    });
+
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Created',
+      entity: {
+        id: 95,
+        accountId: 100,
+        contractId: 555,
+        action: 'Buy',
+        orderType: 'Limit',
+        orderQty: 1,
+        price: 27500,
+        ordStatus: 'Working',
+      },
+    });
+    await flush();
+    expect(syncer.getMirroredState(95)?.followerOrderId).toBe(9123);
+
+    client.nextResponses.set('order/cancelorder', { failureReason: 'Success' });
+    client.emit('props', {
+      entityType: 'order',
+      eventType: 'Deleted',
+      entity: { id: 95, accountId: 100, contractId: 555, ordStatus: 'Canceled' },
+    });
+    await flush();
+    expect(syncer.getMirroredState(95)?.canceled).toBe(true);
+
     syncer.stop();
   });
 });

@@ -43,20 +43,41 @@ export interface SyncerPersistence {
 
 export class SqliteSyncerStore implements SyncerPersistence {
   private readonly db: DatabaseSync;
+  private readonly loadMappingsStmt: ReturnType<DatabaseSync['prepare']>;
+  private readonly saveMappingStmt: ReturnType<DatabaseSync['prepare']>;
+  private readonly appendAuditStmt: ReturnType<DatabaseSync['prepare']>;
 
   constructor(dataDir: string) {
     this.db = getDatabase(dataDir);
+    this.loadMappingsStmt = this.db.prepare(
+      `SELECT master_order_id, follower_account_id, follower_order_id, contract_id,
+              filled_copied_qty, canceled, last_sent_json
+       FROM copier_order_map
+       WHERE follower_account_id = ?`,
+    );
+    this.saveMappingStmt = this.db.prepare(
+      `INSERT INTO copier_order_map (
+         master_order_id, follower_account_id, follower_order_id, contract_id,
+         filled_copied_qty, canceled, last_sent_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(master_order_id, follower_account_id) DO UPDATE SET
+         follower_order_id = excluded.follower_order_id,
+         contract_id = excluded.contract_id,
+         filled_copied_qty = excluded.filled_copied_qty,
+         canceled = excluded.canceled,
+         last_sent_json = excluded.last_sent_json,
+         updated_at = excluded.updated_at`,
+    );
+    this.appendAuditStmt = this.db.prepare(
+      `INSERT INTO order_audit_log (
+         timestamp, account_id, order_id, event_type, entity_type,
+         ord_status, action, contract_id, qty, cum_qty, price, stop_price, text, raw_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
   }
 
   loadMappings(followerAccountId: number): PersistedMirroredOrder[] {
-    const rows = this.db
-      .prepare(
-        `SELECT master_order_id, follower_account_id, follower_order_id, contract_id,
-                filled_copied_qty, canceled, last_sent_json
-         FROM copier_order_map
-         WHERE follower_account_id = ?`,
-      )
-      .all(followerAccountId) as Array<{
+    const rows = this.loadMappingsStmt.all(followerAccountId) as Array<{
       master_order_id: number;
       follower_account_id: number;
       follower_order_id: number | null;
@@ -88,21 +109,7 @@ export class SqliteSyncerStore implements SyncerPersistence {
   }
 
   saveMapping(entry: PersistedMirroredOrder): void {
-    this.db
-      .prepare(
-        `INSERT INTO copier_order_map (
-           master_order_id, follower_account_id, follower_order_id, contract_id,
-           filled_copied_qty, canceled, last_sent_json, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(master_order_id, follower_account_id) DO UPDATE SET
-           follower_order_id = excluded.follower_order_id,
-           contract_id = excluded.contract_id,
-           filled_copied_qty = excluded.filled_copied_qty,
-           canceled = excluded.canceled,
-           last_sent_json = excluded.last_sent_json,
-           updated_at = excluded.updated_at`,
-      )
-      .run(
+    this.saveMappingStmt.run(
         entry.masterOrderId,
         entry.followerAccountId,
         entry.followerOrderId ?? null,
@@ -115,14 +122,7 @@ export class SqliteSyncerStore implements SyncerPersistence {
   }
 
   appendAudit(entry: OrderAuditEntry): void {
-    this.db
-      .prepare(
-        `INSERT INTO order_audit_log (
-           timestamp, account_id, order_id, event_type, entity_type,
-           ord_status, action, contract_id, qty, cum_qty, price, stop_price, text, raw_json
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+    this.appendAuditStmt.run(
         entry.timestamp,
         entry.accountId ?? null,
         entry.orderId ?? null,

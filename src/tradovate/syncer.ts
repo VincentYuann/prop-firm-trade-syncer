@@ -12,7 +12,23 @@ import type { ITradovateClient } from './ws-client.js';
 import type { SyncerPersistence } from '../storage/syncer-store.js';
 
 const COPIER_TAG_PREFIX = 'tradosynco:';
-const TERMINAL_ORDER_STATUSES = new Set(['Filled', 'Canceled', 'Completed', 'Expired', 'Rejected', 'DoneForDay']);
+const TERMINAL_ORDER_STATUSES = new Set(['Filled', 'Canceled', 'Completed', 'Expired', 'Rejected']);
+const ACTIVE_ORDER_STATUSES = new Set(['Working', 'PendingNew', 'PendingReplace']);
+
+interface OrderCommandResult {
+  failureReason?: string;
+  failureText?: string;
+}
+
+function isOrderFailure(res: OrderCommandResult | undefined): boolean {
+  return Boolean((res?.failureReason && res.failureReason !== 'Success') || res?.failureText);
+}
+
+function assertOrderSuccess(endpoint: string, res: OrderCommandResult | undefined): void {
+  if (isOrderFailure(res)) {
+    throw new Error(`${endpoint} rejected: ${res?.failureText || res?.failureReason}`);
+  }
+}
 
 export interface SyncerConfig {
   masterAccountId: number;
@@ -226,12 +242,12 @@ export class TradeSyncer {
           }
           console.warn(`[reconcile] Canceling orphaned followerOrder=${fOrder.id} (masterOrder=${masterId} status=${masterOrder?.ordStatus ?? 'missing'})`);
           void this.client
-            .request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
+            .request<OrderCommandResult>('order/cancelorder', {
               orderId: fOrder.id,
               isAutomated: true,
             })
             .then((res) => {
-              if (!res?.failureReason && !res?.failureText && state) {
+              if (!isOrderFailure(res) && state) {
                 state.canceled = true;
                 this.persistState(state);
               }
@@ -384,10 +400,10 @@ export class TradeSyncer {
 
     const ver = this.orderVersions.get(masterOrderId);
     const existingState = this.mirrored.get(masterOrderId);
-    const orderType: OrderType | undefined = order.orderType ?? ver?.orderType;
-    const orderQty = order.orderQty ?? ver?.orderQty;
-    const price = order.price ?? ver?.price;
-    const stopPrice = order.stopPrice ?? ver?.stopPrice;
+    const orderType: OrderType | undefined = ver?.orderType ?? order.orderType;
+    const orderQty = ver?.orderQty ?? order.orderQty;
+    const price = ver?.price ?? order.price;
+    const stopPrice = ver?.stopPrice ?? order.stopPrice;
     const timeInForce: TimeInForce =
       ver?.timeInForce ?? order.timeInForce ?? existingState?.lastSent?.timeInForce ?? 'Day';
     const ordStatus = order.ordStatus;
@@ -428,9 +444,9 @@ export class TradeSyncer {
       if (rawDelta <= 0) return;
 
       const delta = this.clampMarketDelta(order.contractId, order.action, rawDelta);
-      state.filledCopiedQty += rawDelta;
-      this.persistState(state);
       if (delta <= 0) {
+        state.filledCopiedQty += rawDelta;
+        this.persistState(state);
         console.log(
           `[sync] Skipped closing ${order.action} ${rawDelta} ${symbol} on ${this.config.followerAccountName} (follower already flat)`,
         );
@@ -448,10 +464,12 @@ export class TradeSyncer {
         },
         receivedAt,
       );
+      state.filledCopiedQty += rawDelta;
+      this.persistState(state);
       return;
     }
 
-    if (ordStatus === 'Working' || ordStatus === 'Accepted') {
+    if (ACTIVE_ORDER_STATUSES.has(ordStatus)) {
       if (!orderQty || orderQty <= 0) return;
       const targetQty = Math.max(1, Math.round(orderQty * this.ratio));
 
@@ -585,9 +603,7 @@ export class TradeSyncer {
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
-    if ((res.failureReason && res.failureReason !== 'Success') || res.failureText) {
-      throw new Error(`order/placeorder rejected: ${res.failureText || res.failureReason}`);
-    }
+    assertOrderSuccess('order/placeorder', res);
     if (res.orderId) {
       state.followerOrderId = res.orderId;
     }
@@ -640,9 +656,7 @@ export class TradeSyncer {
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
-    if ((res.failureReason && res.failureReason !== 'Success') || res.failureText) {
-      throw new Error(`order/modifyorder rejected: ${res.failureText || res.failureReason}`);
-    }
+    assertOrderSuccess('order/modifyorder', res);
     state.lastSent = { ...params };
     this.persistState(state);
     console.log(
@@ -674,9 +688,7 @@ export class TradeSyncer {
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
-    if ((res?.failureReason && res.failureReason !== 'Success') || res?.failureText) {
-      throw new Error(`order/cancelorder rejected: ${res.failureText || res.failureReason}`);
-    }
+    assertOrderSuccess('order/cancelorder', res);
     state.canceled = true;
     this.persistState(state);
     console.log(
@@ -716,7 +728,7 @@ export class TradeSyncer {
         o.accountId === this.config.masterAccountId &&
         o.contractId === contractId &&
         !this.baselineOrderIds.has(o.id) &&
-        (o.ordStatus === 'Working' || o.ordStatus === 'Accepted' || o.ordStatus === 'PendingNew'),
+        ACTIVE_ORDER_STATUSES.has(o.ordStatus),
     );
 
     if (masterHasWorkingOrders) return;
@@ -727,8 +739,7 @@ export class TradeSyncer {
       if (!state.followerOrderId || state.canceled) continue;
       if (state.contractId !== contractId) continue;
       const fOrder = this.followerOrders.get(state.followerOrderId);
-      const fStatus = fOrder?.ordStatus;
-      if (fStatus === 'Filled' || fStatus === 'Canceled' || fStatus === 'Completed' || fStatus === 'Expired' || fStatus === 'Rejected') {
+      if (fOrder && TERMINAL_ORDER_STATUSES.has(fOrder.ordStatus)) {
         continue;
       }
       canceledIds.add(state.followerOrderId);
@@ -743,16 +754,17 @@ export class TradeSyncer {
     // Also cancel any remaining working follower orders on this contract not in mirrored map
     for (const fOrder of this.followerOrders.values()) {
       if (fOrder.contractId !== contractId || canceledIds.has(fOrder.id)) continue;
-      if (fOrder.ordStatus !== 'Working' && fOrder.ordStatus !== 'Accepted') continue;
+      if (!ACTIVE_ORDER_STATUSES.has(fOrder.ordStatus)) continue;
       if (this.dryRun) {
         console.log(`[dry-run] [failsafe] order/cancelorder orphaned followerOrder=${fOrder.id}`);
         continue;
       }
       await this.client
-        .request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
+        .request<OrderCommandResult>('order/cancelorder', {
           orderId: fOrder.id,
           isAutomated: true,
         })
+        .then((res) => assertOrderSuccess('order/cancelorder', res))
         .catch((err) => {
           console.warn(
             `[failsafe] Could not cancel followerOrder=${fOrder.id}:`,
@@ -768,6 +780,7 @@ export class TradeSyncer {
       accountId: this.config.followerAccountId,
       contractId,
       admin: false,
+      isAutomated: true,
     };
 
     if (this.dryRun) {
@@ -781,12 +794,10 @@ export class TradeSyncer {
     console.warn(
       `[failsafe] Master flat on ${symbol} while Follower netPos=${followerNet} — liquidating ${this.config.followerAccountName}!`,
     );
-    const res = await this.client.request<{ failureReason?: string; failureText?: string }>(
+    const res = await this.client.request<OrderCommandResult>(
       'order/liquidateposition',
       payload,
     );
-    if ((res?.failureReason && res.failureReason !== 'Success') || res?.failureText) {
-      throw new Error(`order/liquidateposition rejected: ${res.failureText || res.failureReason}`);
-    }
+    assertOrderSuccess('order/liquidateposition', res);
   }
 }
