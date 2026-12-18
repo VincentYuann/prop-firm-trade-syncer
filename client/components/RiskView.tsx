@@ -18,7 +18,7 @@ export interface AutoLiqUpdatePayload {
 
 interface RiskViewProps {
   state: AppState;
-  onUpdateAutoLiq: (payload: AutoLiqUpdatePayload) => void;
+  onUpdateAutoLiq: (payload: AutoLiqUpdatePayload) => Promise<boolean>;
   onLockAccounts: (locks: LockRequestItem[]) => void;
 }
 
@@ -37,6 +37,8 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
   const [expandedAccountId, setExpandedAccountId] = useState<number | null>(null);
   const [autoLiqDllDrafts, setAutoLiqDllDrafts] = useState<Record<number, string>>({});
   const [autoLiqDptDrafts, setAutoLiqDptDrafts] = useState<Record<number, string>>({});
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [autoLiqFeedback, setAutoLiqFeedback] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => Date.now());
   const lockDialogRef = useRef<HTMLDialogElement>(null);
   const autoLiqLockDialogRef = useRef<HTMLDialogElement>(null);
@@ -45,6 +47,45 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (expandedAccountId === null) return;
+    const acc = accounts.find((a) => a.id === expandedAccountId);
+    if (!acc) return;
+    setAutoLiqDllDrafts((prev) => ({
+      ...prev,
+      [acc.id]: acc.autoLiq?.dailyLossAutoLiq != null ? String(acc.autoLiq.dailyLossAutoLiq) : '',
+    }));
+    setAutoLiqDptDrafts((prev) => ({
+      ...prev,
+      [acc.id]: acc.autoLiq?.dailyProfitAutoLiq != null ? String(acc.autoLiq.dailyProfitAutoLiq) : '',
+    }));
+  }, [expandedAccountId, accounts]);
+
+  const submitAutoLiqField = async (
+    acc: AccountView,
+    field: 'dailyLossAutoLiq' | 'dailyProfitAutoLiq',
+    nextVal: number | null,
+  ) => {
+    const key = `${acc.id}:${field}`;
+    setSavingKey(key);
+    setAutoLiqFeedback((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      await onUpdateAutoLiq({ accountId: acc.id, [field]: nextVal });
+      if (nextVal !== null && acc.autoLiq?.[field] != null && nextVal > acc.autoLiq[field]!) {
+        setAutoLiqFeedback((prev) => ({
+          ...prev,
+          [key]: `Synced with Tradovate (if prop-firm cap applies, Tradovate keeps $${acc.autoLiq?.[field]})`,
+        }));
+      }
+    } finally {
+      setSavingKey(null);
+    }
+  };
 
   const openLockConfirm = (locks: LockRequestItem[]) => {
     if (locks.length === 0) return;
@@ -322,108 +363,116 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                               </div>
 
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-dark-surface border border-dark-border">
-                                  <div>
-                                    <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dll-${acc.id}`}>
-                                      Daily Loss Limit ($)
-                                    </label>
-                                    <span className="text-[11px] font-mono text-dark-on-muted">
-                                      Saved: {currentDll != null ? `$${currentDll}` : 'None'}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      id={`dll-${acc.id}`}
-                                      type="number"
-                                      min={0}
-                                      step={50}
-                                      disabled={autoLiqLocked || !state.connection.hasToken}
-                                      value={dllDraftVal}
-                                      placeholder="None"
-                                      onChange={(e) =>
-                                        setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                                      }
-                                      className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
-                                    />
-                                    {currentDll != null && !autoLiqLocked && (
+                                <div className="flex flex-col gap-1.5 p-2.5 rounded bg-dark-surface border border-dark-border">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dll-${acc.id}`}>
+                                        Daily Loss Limit ($)
+                                      </label>
+                                      <span className="text-[11px] font-mono text-dark-on-muted">
+                                        Saved: {currentDll != null ? `$${currentDll}` : 'None'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        id={`dll-${acc.id}`}
+                                        type="number"
+                                        min={0}
+                                        step={50}
+                                        disabled={autoLiqLocked || !state.connection.hasToken || savingKey === `${acc.id}:dailyLossAutoLiq`}
+                                        value={dllDraftVal}
+                                        placeholder="None"
+                                        onChange={(e) =>
+                                          setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                                        }
+                                        className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
+                                      />
+                                      {currentDll != null && !autoLiqLocked && (
+                                        <button
+                                          type="button"
+                                          disabled={!state.connection.hasToken || savingKey === `${acc.id}:dailyLossAutoLiq`}
+                                          onClick={() => void submitAutoLiqField(acc, 'dailyLossAutoLiq', null)}
+                                          className="px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[11px] text-dark-on-muted disabled:opacity-35 cursor-pointer transition-colors duration-100"
+                                        >
+                                          Clear
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        disabled={!state.connection.hasToken}
+                                        disabled={autoLiqLocked || !state.connection.hasToken || savingKey === `${acc.id}:dailyLossAutoLiq`}
                                         onClick={() => {
-                                          setAutoLiqDllDrafts((prev) => ({ ...prev, [acc.id]: '' }));
-                                          onUpdateAutoLiq({ accountId: acc.id, dailyLossAutoLiq: null });
+                                          const trimmed = dllDraftVal.trim();
+                                          const val = trimmed === '' ? null : Number(trimmed);
+                                          if (val !== null && (!Number.isFinite(val) || val < 0)) return;
+                                          void submitAutoLiqField(acc, 'dailyLossAutoLiq', val);
                                         }}
-                                        className="px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[11px] text-dark-on-muted cursor-pointer transition-colors duration-100"
+                                        className="px-2.5 py-1 rounded bg-cobalt hover:bg-cobalt-hover text-white text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
                                       >
-                                        Clear
+                                        {savingKey === `${acc.id}:dailyLossAutoLiq` ? 'Saving…' : 'Save'}
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={autoLiqLocked || !state.connection.hasToken}
-                                      onClick={() => {
-                                        const trimmed = dllDraftVal.trim();
-                                        const val = trimmed === '' ? null : Number(trimmed);
-                                        if (val !== null && (!Number.isFinite(val) || val < 0)) return;
-                                        onUpdateAutoLiq({ accountId: acc.id, dailyLossAutoLiq: val });
-                                      }}
-                                      className="px-2.5 py-1 rounded bg-cobalt hover:bg-cobalt-hover text-white text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
-                                    >
-                                      Save
-                                    </button>
+                                    </div>
                                   </div>
+                                  {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`] && (
+                                    <p className="text-[11px] text-dark-on-muted">
+                                      {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`]}
+                                    </p>
+                                  )}
                                 </div>
 
-                                <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-dark-surface border border-dark-border">
-                                  <div>
-                                    <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dpt-${acc.id}`}>
-                                      Daily Profit Target ($)
-                                    </label>
-                                    <span className="text-[11px] font-mono text-dark-on-muted">
-                                      Saved: {currentDpt != null ? `$${currentDpt}` : 'None'}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      id={`dpt-${acc.id}`}
-                                      type="number"
-                                      min={0}
-                                      step={50}
-                                      disabled={autoLiqLocked || !state.connection.hasToken}
-                                      value={dptDraftVal}
-                                      placeholder="None"
-                                      onChange={(e) =>
-                                        setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                                      }
-                                      className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
-                                    />
-                                    {currentDpt != null && !autoLiqLocked && (
+                                <div className="flex flex-col gap-1.5 p-2.5 rounded bg-dark-surface border border-dark-border">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dpt-${acc.id}`}>
+                                        Daily Profit Target ($)
+                                      </label>
+                                      <span className="text-[11px] font-mono text-dark-on-muted">
+                                        Saved: {currentDpt != null ? `$${currentDpt}` : 'None'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        id={`dpt-${acc.id}`}
+                                        type="number"
+                                        min={0}
+                                        step={50}
+                                        disabled={autoLiqLocked || !state.connection.hasToken || savingKey === `${acc.id}:dailyProfitAutoLiq`}
+                                        value={dptDraftVal}
+                                        placeholder="None"
+                                        onChange={(e) =>
+                                          setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                                        }
+                                        className="w-24 px-2 py-1 rounded bg-dark-bg border border-dark-border text-[12px] font-mono text-right disabled:opacity-45"
+                                      />
+                                      {currentDpt != null && !autoLiqLocked && (
+                                        <button
+                                          type="button"
+                                          disabled={!state.connection.hasToken || savingKey === `${acc.id}:dailyProfitAutoLiq`}
+                                          onClick={() => void submitAutoLiqField(acc, 'dailyProfitAutoLiq', null)}
+                                          className="px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[11px] text-dark-on-muted disabled:opacity-35 cursor-pointer transition-colors duration-100"
+                                        >
+                                          Clear
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        disabled={!state.connection.hasToken}
+                                        disabled={autoLiqLocked || !state.connection.hasToken || savingKey === `${acc.id}:dailyProfitAutoLiq`}
                                         onClick={() => {
-                                          setAutoLiqDptDrafts((prev) => ({ ...prev, [acc.id]: '' }));
-                                          onUpdateAutoLiq({ accountId: acc.id, dailyProfitAutoLiq: null });
+                                          const trimmed = dptDraftVal.trim();
+                                          const val = trimmed === '' ? null : Number(trimmed);
+                                          if (val !== null && (!Number.isFinite(val) || val < 0)) return;
+                                          void submitAutoLiqField(acc, 'dailyProfitAutoLiq', val);
                                         }}
-                                        className="px-2 py-1 rounded bg-dark-bg border border-dark-border hover:bg-dark-surface-high text-[11px] text-dark-on-muted cursor-pointer transition-colors duration-100"
+                                        className="px-2.5 py-1 rounded bg-cobalt hover:bg-cobalt-hover text-white text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
                                       >
-                                        Clear
+                                        {savingKey === `${acc.id}:dailyProfitAutoLiq` ? 'Saving…' : 'Save'}
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={autoLiqLocked || !state.connection.hasToken}
-                                      onClick={() => {
-                                        const trimmed = dptDraftVal.trim();
-                                        const val = trimmed === '' ? null : Number(trimmed);
-                                        if (val !== null && (!Number.isFinite(val) || val < 0)) return;
-                                        onUpdateAutoLiq({ accountId: acc.id, dailyProfitAutoLiq: val });
-                                      }}
-                                      className="px-2.5 py-1 rounded bg-cobalt hover:bg-cobalt-hover text-white text-[11px] font-semibold disabled:opacity-35 cursor-pointer transition-colors duration-100"
-                                    >
-                                      Save
-                                    </button>
+                                    </div>
                                   </div>
+                                  {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`] && (
+                                    <p className="text-[11px] text-dark-on-muted">
+                                      {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`]}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
                             </div>
