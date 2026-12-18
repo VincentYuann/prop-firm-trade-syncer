@@ -11,3 +11,4 @@ dist/
 *.db-wal
 *.db-shm
 *.bak
+.agents/skills/tradovate-api/references/openapi.json

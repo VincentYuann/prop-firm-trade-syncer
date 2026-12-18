@@ -9,6 +9,10 @@ import type {
   TradovatePropsEvent,
 } from '../types.js';
 import type { ITradovateClient } from './ws-client.js';
+import type { SyncerPersistence } from '../storage/syncer-store.js';
+
+const COPIER_TAG_PREFIX = 'tradosynco:';
+const TERMINAL_ORDER_STATUSES = new Set(['Filled', 'Canceled', 'Completed', 'Expired', 'Rejected', 'DoneForDay']);
 
 export interface SyncerConfig {
   masterAccountId: number;
@@ -19,6 +23,7 @@ export interface SyncerConfig {
   dryRun?: boolean;
   failsafe?: boolean;
   failsafeDelayMs?: number;
+  persistence?: SyncerPersistence;
 }
 
 interface MirroredOrderState {
@@ -41,6 +46,7 @@ export class TradeSyncer {
   private readonly dryRun: boolean;
   private readonly failsafe: boolean;
   private readonly failsafeDelayMs: number;
+  private readonly persistence?: SyncerPersistence;
 
   private readonly contractNames = new Map<number, string>();
   private readonly baselineOrderIds = new Set<number>();
@@ -72,6 +78,20 @@ export class TradeSyncer {
     this.dryRun = Boolean(config.dryRun);
     this.failsafe = config.failsafe ?? true;
     this.failsafeDelayMs = config.failsafeDelayMs ?? 500;
+    this.persistence = config.persistence;
+
+    if (this.persistence) {
+      for (const saved of this.persistence.loadMappings(config.followerAccountId)) {
+        this.mirrored.set(saved.masterOrderId, {
+          masterOrderId: saved.masterOrderId,
+          contractId: saved.contractId,
+          followerOrderId: saved.followerOrderId,
+          filledCopiedQty: saved.filledCopiedQty,
+          canceled: saved.canceled,
+          lastSent: saved.lastSent,
+        });
+      }
+    }
 
     this.client.on('sync', this.onSync);
     this.client.on('props', this.onProps);
@@ -115,8 +135,120 @@ export class TradeSyncer {
     }
 
     console.log(
-      `[sync] Snapshot loaded (contracts=${this.contractNames.size}, baselineOrders=${this.baselineOrderIds.size}, mode=${this.dryRun ? 'DRY-RUN' : 'LIVE'})`,
+      `[sync] Snapshot loaded (contracts=${this.contractNames.size}, baselineOrders=${this.baselineOrderIds.size}, hydrated=${this.mirrored.size}, mode=${this.dryRun ? 'DRY-RUN' : 'LIVE'})`,
     );
+
+    this.reconcileAfterSnapshot();
+  }
+
+  private persistState(state: MirroredOrderState): void {
+    if (!this.persistence) return;
+    try {
+      this.persistence.saveMapping({
+        masterOrderId: state.masterOrderId,
+        followerAccountId: this.config.followerAccountId,
+        followerOrderId: state.followerOrderId,
+        contractId: state.contractId,
+        filledCopiedQty: state.filledCopiedQty,
+        canceled: state.canceled,
+        lastSent: state.lastSent,
+      });
+    } catch (err) {
+      console.warn('[sync] Failed to persist mapping:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private recordAudit(
+    eventType: string,
+    entityType: string,
+    entity: Record<string, unknown>,
+  ): void {
+    if (!this.persistence) return;
+    const accountId = typeof entity.accountId === 'number' ? entity.accountId : null;
+    if (
+      accountId !== null &&
+      accountId !== this.config.masterAccountId &&
+      accountId !== this.config.followerAccountId
+    ) {
+      return;
+    }
+    try {
+      this.persistence.appendAudit({
+        timestamp: typeof entity.timestamp === 'string' ? entity.timestamp : new Date().toISOString(),
+        accountId,
+        orderId:
+          typeof entity.orderId === 'number'
+            ? entity.orderId
+            : typeof entity.id === 'number' && entityType === 'order'
+              ? entity.id
+              : null,
+        eventType,
+        entityType,
+        ordStatus: typeof entity.ordStatus === 'string' ? entity.ordStatus : null,
+        action: typeof entity.action === 'string' ? entity.action : null,
+        contractId: typeof entity.contractId === 'number' ? entity.contractId : null,
+        qty: typeof entity.orderQty === 'number' ? entity.orderQty : typeof entity.lastQty === 'number' ? entity.lastQty : null,
+        cumQty: typeof entity.cumQty === 'number' ? entity.cumQty : null,
+        price: typeof entity.price === 'number' ? entity.price : null,
+        stopPrice: typeof entity.stopPrice === 'number' ? entity.stopPrice : null,
+        text: typeof entity.text === 'string' ? entity.text : null,
+        rawJson: JSON.stringify(entity),
+      });
+    } catch (err) {
+      console.warn('[sync] Failed to append order audit:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private reconcileAfterSnapshot(): void {
+    // 1. Re-evaluate hydrated master orders that are present in the snapshot
+    for (const [masterOrderId, state] of this.mirrored) {
+      if (state.canceled) continue;
+      if (this.orders.has(masterOrderId)) {
+        this.enqueueOrder(masterOrderId);
+      }
+    }
+
+    // 2. Cancel any orphaned working follower orders tagged by this copier whose master order is gone or terminal
+    if (this.failsafe) {
+      for (const fOrder of this.followerOrders.values()) {
+        if (TERMINAL_ORDER_STATUSES.has(fOrder.ordStatus)) continue;
+        const tag = fOrder.clOrdId ?? this.orderVersions.get(fOrder.id)?.text ?? fOrder.text;
+        if (!tag || !tag.startsWith(COPIER_TAG_PREFIX)) continue;
+        const masterId = Number(tag.slice(COPIER_TAG_PREFIX.length));
+        if (!Number.isFinite(masterId)) continue;
+        const masterOrder = this.orders.get(masterId);
+        if (!masterOrder || TERMINAL_ORDER_STATUSES.has(masterOrder.ordStatus)) {
+          const state = this.mirrored.get(masterId);
+          if (state?.canceled) continue;
+          if (this.dryRun) {
+            console.log(`[dry-run] [reconcile] Canceling orphaned followerOrder=${fOrder.id} (masterOrder=${masterId})`);
+            continue;
+          }
+          console.warn(`[reconcile] Canceling orphaned followerOrder=${fOrder.id} (masterOrder=${masterId} status=${masterOrder?.ordStatus ?? 'missing'})`);
+          void this.client
+            .request<{ failureReason?: string; failureText?: string }>('order/cancelorder', {
+              orderId: fOrder.id,
+              isAutomated: true,
+            })
+            .then((res) => {
+              if (!res?.failureReason && !res?.failureText && state) {
+                state.canceled = true;
+                this.persistState(state);
+              }
+            })
+            .catch((err) => {
+              console.warn('[reconcile] Failed to cancel orphaned follower order:', err instanceof Error ? err.message : String(err));
+            });
+        }
+      }
+
+      // 3. Reconcile positions: if Master is flat on a contract while Follower is non-zero, schedule failsafe
+      for (const [contractId, followerNet] of this.followerPositions) {
+        if (followerNet !== 0 && (this.masterPositions.get(contractId) ?? 0) === 0) {
+          this.scheduleFlatFailsafe(contractId);
+        }
+      }
+    }
   }
 
   private handleProps(event: TradovatePropsEvent): void {
@@ -128,6 +260,7 @@ export class TradeSyncer {
     }
 
     if (event.entityType === 'orderVersion') {
+      this.recordAudit(event.eventType, event.entityType, event.entity);
       const ov = event.entity as unknown as TradovateOrderVersion;
       if (!ov?.orderId) return;
       const prev = this.orderVersions.get(ov.orderId);
@@ -139,7 +272,8 @@ export class TradeSyncer {
       return;
     }
 
-    if (event.entityType === 'executionReport') {
+    if (event.entityType === 'executionReport' || event.entityType === 'ExecutionReport') {
+      this.recordAudit(event.eventType, event.entityType, event.entity);
       const exec = event.entity as {
         orderId?: number;
         accountId?: number;
@@ -160,6 +294,7 @@ export class TradeSyncer {
     }
 
     if (event.entityType === 'order') {
+      this.recordAudit(event.eventType, event.entityType, event.entity);
       const incoming = event.entity as unknown as TradovateOrder;
       if (!incoming?.id) return;
       const prev = this.orders.get(incoming.id);
@@ -189,7 +324,11 @@ export class TradeSyncer {
       if (!pos?.contractId) return;
 
       if (pos.accountId === this.config.followerAccountId) {
-        this.followerPositions.set(pos.contractId, pos.netPos ?? 0);
+        const nextNet = pos.netPos ?? 0;
+        this.followerPositions.set(pos.contractId, nextNet);
+        if (this.failsafe && nextNet !== 0 && (this.masterPositions.get(pos.contractId) ?? 0) === 0) {
+          this.scheduleFlatFailsafe(pos.contractId);
+        }
         return;
       }
 
@@ -271,8 +410,10 @@ export class TradeSyncer {
         canceled: false,
       };
       this.mirrored.set(masterOrderId, state);
+      this.persistState(state);
     } else if (!state.contractId) {
       state.contractId = order.contractId;
+      this.persistState(state);
     }
 
     const symbol = await this.resolveSymbol(order.contractId);
@@ -288,6 +429,7 @@ export class TradeSyncer {
 
       const delta = this.clampMarketDelta(order.contractId, order.action, rawDelta);
       state.filledCopiedQty += rawDelta;
+      this.persistState(state);
       if (delta <= 0) {
         console.log(
           `[sync] Skipped closing ${order.action} ${rawDelta} ${symbol} on ${this.config.followerAccountName} (follower already flat)`,
@@ -417,6 +559,8 @@ export class TradeSyncer {
       orderQty: params.orderQty,
       orderType: params.orderType,
       timeInForce: params.timeInForce,
+      clOrdId: `${COPIER_TAG_PREFIX}${state.masterOrderId}`,
+      text: `${COPIER_TAG_PREFIX}${state.masterOrderId}`,
       isAutomated: true,
     };
     if (params.price !== undefined) payload.price = params.price;
@@ -425,6 +569,7 @@ export class TradeSyncer {
     if (this.dryRun) {
       state.followerOrderId = -state.masterOrderId;
       state.lastSent = { ...params };
+      this.persistState(state);
       console.log(`[dry-run] order/placeorder ->`, JSON.stringify(payload));
       return;
     }
@@ -440,13 +585,14 @@ export class TradeSyncer {
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
-    if (res.failureReason || res.failureText) {
+    if ((res.failureReason && res.failureReason !== 'Success') || res.failureText) {
       throw new Error(`order/placeorder rejected: ${res.failureText || res.failureReason}`);
     }
     if (res.orderId) {
       state.followerOrderId = res.orderId;
     }
     state.lastSent = { ...params };
+    this.persistState(state);
     console.log(
       `[sync] Placed ${params.action} ${params.orderQty} ${params.symbol} ${params.orderType} on ${this.config.followerAccountName} (masterOrder=${state.masterOrderId} -> followerOrder=${res.orderId ?? 'N/A'}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
     );
@@ -469,6 +615,8 @@ export class TradeSyncer {
       orderQty: params.orderQty,
       orderType: params.orderType,
       timeInForce: params.timeInForce,
+      clOrdId: `${COPIER_TAG_PREFIX}${state.masterOrderId}`,
+      text: `${COPIER_TAG_PREFIX}${state.masterOrderId}`,
       isAutomated: true,
     };
     if (params.price !== undefined) payload.price = params.price;
@@ -476,6 +624,7 @@ export class TradeSyncer {
 
     if (this.dryRun) {
       state.lastSent = { ...params };
+      this.persistState(state);
       console.log(`[dry-run] order/modifyorder ->`, JSON.stringify(payload));
       return;
     }
@@ -491,10 +640,11 @@ export class TradeSyncer {
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
-    if (res.failureReason || res.failureText) {
+    if ((res.failureReason && res.failureReason !== 'Success') || res.failureText) {
       throw new Error(`order/modifyorder rejected: ${res.failureText || res.failureReason}`);
     }
     state.lastSent = { ...params };
+    this.persistState(state);
     console.log(
       `[sync] Modified followerOrder=${params.orderId} (qty=${params.orderQty}, price=${params.price ?? '-'}, stop=${params.stopPrice ?? '-'}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
     );
@@ -508,6 +658,7 @@ export class TradeSyncer {
 
     if (this.dryRun) {
       state.canceled = true;
+      this.persistState(state);
       console.log(`[dry-run] order/cancelorder ->`, JSON.stringify(payload));
       return;
     }
@@ -523,10 +674,11 @@ export class TradeSyncer {
     const wsRttMs = Math.round(doneAt - sendStartedAt);
     const totalMs = Math.round(doneAt - receivedAt);
 
-    if (res?.failureReason || res?.failureText) {
+    if ((res?.failureReason && res.failureReason !== 'Success') || res?.failureText) {
       throw new Error(`order/cancelorder rejected: ${res.failureText || res.failureReason}`);
     }
     state.canceled = true;
+    this.persistState(state);
     console.log(
       `[sync] Canceled followerOrder=${state.followerOrderId} (masterOrder=${state.masterOrderId}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
     );
@@ -633,7 +785,7 @@ export class TradeSyncer {
       'order/liquidateposition',
       payload,
     );
-    if (res?.failureReason || res?.failureText) {
+    if ((res?.failureReason && res.failureReason !== 'Success') || res?.failureText) {
       throw new Error(`order/liquidateposition rejected: ${res.failureText || res.failureReason}`);
     }
   }

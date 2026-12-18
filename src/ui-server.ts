@@ -5,6 +5,7 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { AnalyticsStore, type AnalyticsStoreFile } from './storage/analytics.js';
 import { getDatabase } from './storage/db.js';
+import { SqliteSyncerStore } from './storage/syncer-store.js';
 import { captureTokenWithPlaywright } from './tradovate/auth.js';
 import { TradeSyncer } from './tradovate/syncer.js';
 import type {
@@ -35,6 +36,7 @@ const TOKEN_FILE = path.join(DATA_DIR, '.token.json');
 const SESSION_DIR = path.join(DATA_DIR, '.session');
 const CREDENTIALS_FILE = path.join(DATA_DIR, '.credentials.json');
 const analyticsStore = new AnalyticsStore(DATA_DIR);
+const syncerStore = new SqliteSyncerStore(DATA_DIR);
 const PORT = Number(process.env.PORT ?? 3847);
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -56,7 +58,10 @@ function isAllowedOrigin(origin: string | undefined): boolean {
     const parsed = new URL(origin);
     return (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+      (parsed.hostname === 'localhost' ||
+        parsed.hostname.endsWith('.localhost') ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]')
     );
   } catch {
     return false;
@@ -505,6 +510,7 @@ function rebuildSyncers(): void {
         ratio: settings.ratio,
         dryRun: uiConfig.dryRun,
         failsafe: uiConfig.failsafe,
+        persistence: syncerStore,
       }),
     );
   }

@@ -59,6 +59,8 @@ export interface TradovateOrder {
   price?: number;
   stopPrice?: number;
   timeInForce?: TimeInForce;
+  clOrdId?: string;
+  text?: string;
   timestamp?: string;
 }
 
@@ -70,6 +72,7 @@ export interface TradovateOrderVersion {
   price?: number;
   stopPrice?: number;
   timeInForce?: TimeInForce;
+  text?: string;
   timestamp?: string;
 }
 

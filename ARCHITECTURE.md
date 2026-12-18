@@ -7,11 +7,14 @@ Important behavioral guarantees that are intentionally documented here rather th
 - **Session scoping:** `user/syncrequest` sends `{"users": [userId]}` when `userId` is known so the snapshot and `props` stream bind to the authenticated user.
 - **Token renewal:** Renewals run 10 minutes before `expirationTime` (or every 45 minutes if `expirationTime` is missing/unparseable). `performTokenRenewal` re-checks `closedManually` after async fetches so `close()` cannot race with a pending renewal.
 
-## Order Mirroring & Safety (`src/syncer.ts`)
-- **Position-aware Market exits (`clampMarketDelta`):** If Master closes to flat (`0`) while Follower is already flat (`0`), the closing Market order is skipped so Follower does not open an accidental opposite position. If Follower has fewer contracts than Master's exit, the exit is clamped to Follower's open size.
+## Order Mirroring & Safety (`src/tradovate/syncer.ts`, `src/storage/syncer-store.ts`)
+- **Persistent order mapping & audit log:** `copier_order_map` and `order_audit_log` in SQLite persist `masterOrderId <-> followerOrderId` state and all `order`/`orderVersion`/`executionReport` events across restarts and `rebuildSyncers()`. Hydrated master orders are excluded from `baselineOrderIds` so cancels/modifies still propagate after reconnects.
+- **Copier order tagging (`text`):** `order/placeorder` tags copied orders with `text: "tradosynco:<masterOrderId>"` and `isAutomated: true` (never `customTag50`, which Tradovate validates against registered FIX Tag 50 IDs). On `sync` snapshots, orphaned working follower orders with a `tradosynco:` tag whose master order is missing or terminal are automatically canceled when `failsafe` is enabled.
+- **Position-aware Market exits & always-on flat failsafe:** If Master closes to flat (`0`) while Follower is already flat (`0`), the closing Market order is skipped (`clampMarketDelta`). Whenever `failsafe` is enabled and `masterNet === 0 && followerNet !== 0` (on snapshot or any master/follower position update), `scheduleFlatFailsafe` liquidates the stray follower position and cancels orphaned working orders.
 - **Time-in-force preservation:** Modifications preserve `orderVersion.timeInForce` before falling back to `order.timeInForce` or `'Day'`, preventing rejections on `'GTC'` orders.
 - **Rejection checks:** `order/placeorder`, `order/modifyorder`, `order/cancelorder`, and `order/liquidateposition` all check `failureReason` / `failureText` even when the WS frame status is `200`.
 - **Listener cleanup:** `TradeSyncer.stop()` detaches its bound `onSync` and `onProps` listeners from `TradovateWsClient` so `rebuildSyncers()` never leaks listeners.
+- **Postmortem & Tradovate API notes:** See [`docs/syncer-reliability-and-postmortem.md`](docs/syncer-reliability-and-postmortem.md).
 
 ## UI Server & Risk Enforcement (`src/ui-server.ts`)
 - **Local-only binding & Origin checks:** Binds strictly to `127.0.0.1:3847` and rejects non-local `Origin` headers (`403`) on HTTP mutations and `/ws` upgrades.

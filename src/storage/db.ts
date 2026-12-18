@@ -92,6 +92,39 @@ export function getDatabase(rootDir: string): DatabaseSync {
       config_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS copier_order_map (
+      master_order_id INTEGER NOT NULL,
+      follower_account_id INTEGER NOT NULL,
+      follower_order_id INTEGER,
+      contract_id INTEGER,
+      filled_copied_qty REAL NOT NULL DEFAULT 0,
+      canceled INTEGER NOT NULL DEFAULT 0,
+      last_sent_json TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (master_order_id, follower_account_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_copier_order_map_follower ON copier_order_map(follower_account_id, follower_order_id);
+
+    CREATE TABLE IF NOT EXISTS order_audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      timestamp TEXT NOT NULL,
+      account_id INTEGER,
+      order_id INTEGER,
+      event_type TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      ord_status TEXT,
+      action TEXT,
+      contract_id INTEGER,
+      qty REAL,
+      cum_qty REAL,
+      price REAL,
+      stop_price REAL,
+      text TEXT,
+      raw_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_order_audit_log_account_ts ON order_audit_log(account_id, timestamp);
+    CREATE INDEX IF NOT EXISTS idx_order_audit_log_order ON order_audit_log(order_id);
   `);
 
   dbCache.set(dbPath, db);

@@ -1,5 +1,10 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { closeDatabase, getDatabase } from '../src/storage/db.js';
+import { SqliteSyncerStore } from '../src/storage/syncer-store.js';
 import { TradeSyncer } from '../src/tradovate/syncer.js';
 import type { ITradovateClient } from '../src/tradovate/ws-client.js';
 
@@ -78,6 +83,8 @@ describe('TradeSyncer (Design A)', () => {
           orderQty: 2,
           orderType: 'Market',
           timeInForce: 'Day',
+          clOrdId: 'tradosynco:10',
+          text: 'tradosynco:10',
           isAutomated: true,
         },
       },
@@ -120,6 +127,8 @@ describe('TradeSyncer (Design A)', () => {
         orderType: 'Stop',
         stopPrice: 21500,
         timeInForce: 'Day',
+        clOrdId: 'tradosynco:20',
+        text: 'tradosynco:20',
         isAutomated: true,
       },
     });
@@ -141,6 +150,8 @@ describe('TradeSyncer (Design A)', () => {
         orderType: 'Stop',
         stopPrice: 21525,
         timeInForce: 'Day',
+        clOrdId: 'tradosynco:20',
+        text: 'tradosynco:20',
         isAutomated: true,
       },
     });
@@ -232,6 +243,8 @@ describe('TradeSyncer (Design A)', () => {
           orderQty: 1,
           orderType: 'Market',
           timeInForce: 'Day',
+          clOrdId: 'tradosynco:30',
+          text: 'tradosynco:30',
           isAutomated: true,
         },
       },
@@ -388,6 +401,8 @@ describe('TradeSyncer (Design A)', () => {
         orderType: 'Limit',
         price: 21010,
         timeInForce: 'GTC',
+        clOrdId: 'tradosynco:50',
+        text: 'tradosynco:50',
         isAutomated: true,
       },
     });
@@ -514,6 +529,171 @@ describe('TradeSyncer (Design A)', () => {
     expect(syncer.getMirroredState(70)?.canceled).toBe(true);
     expect(syncer.getMirroredState(71)?.canceled).toBe(true);
 
+    syncer.stop();
+  });
+
+  it('tags follower orders with text and hydrates mappings across restart so cancels still propagate', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradosynco-syncer-'));
+    try {
+      const store = new SqliteSyncerStore(tmpDir);
+      const client1 = new MockTradovateClient();
+      const syncer1 = new TradeSyncer(client1, {
+        masterAccountId: 100,
+        masterAccountName: 'MASTER-01',
+        followerAccountId: 200,
+        followerAccountName: 'FOLLOWER-01',
+        ratio: 1,
+        persistence: store,
+      });
+
+      client1.emit('sync', { contracts: [{ id: 555, name: 'MNQH7' }], orders: [], positions: [] });
+      client1.emit('props', {
+        entityType: 'order',
+        eventType: 'Created',
+        entity: {
+          id: 80,
+          accountId: 100,
+          contractId: 555,
+          action: 'Buy',
+          orderType: 'Limit',
+          orderQty: 6,
+          price: 27571.25,
+          ordStatus: 'Working',
+        },
+      });
+      await flush();
+
+      const placeCall = client1.sent.find((s) => s.endpoint === 'order/placeorder');
+      expect(placeCall?.body.text).toBe('tradosynco:80');
+      expect(placeCall?.body.customTag50).toBeUndefined();
+      syncer1.stop();
+
+      // Simulate restart with a new client and new TradeSyncer hydrated from SQLite
+      const client2 = new MockTradovateClient();
+      const syncer2 = new TradeSyncer(client2, {
+        masterAccountId: 100,
+        masterAccountName: 'MASTER-01',
+        followerAccountId: 200,
+        followerAccountName: 'FOLLOWER-01',
+        ratio: 1,
+        persistence: store,
+      });
+
+      client2.emit('sync', {
+        contracts: [{ id: 555, name: 'MNQH7' }],
+        orders: [
+          {
+            id: 80,
+            accountId: 100,
+            contractId: 555,
+            action: 'Buy',
+            orderType: 'Limit',
+            orderQty: 6,
+            price: 27571.25,
+            ordStatus: 'Working',
+          },
+          {
+            id: 9001,
+            accountId: 200,
+            contractId: 555,
+            action: 'Buy',
+            orderType: 'Limit',
+            orderQty: 6,
+            price: 27571.25,
+            ordStatus: 'Working',
+            text: 'tradosynco:80',
+          },
+        ],
+        positions: [],
+      });
+      await flush();
+
+      // Master cancels order 80 after reconnect -> must cancel 9001 (not ignored as baseline)
+      client2.emit('props', {
+        entityType: 'order',
+        eventType: 'Deleted',
+        entity: { id: 80, accountId: 100, contractId: 555, ordStatus: 'Canceled' },
+      });
+      await flush();
+
+      const cancelCall = client2.sent.find((s) => s.endpoint === 'order/cancelorder');
+      expect(cancelCall?.body.orderId).toBe(9001);
+      expect(syncer2.getMirroredState(80)?.canceled).toBe(true);
+
+      const db = getDatabase(tmpDir);
+      const auditCount = (db.prepare('SELECT COUNT(*) AS c FROM order_audit_log').get() as { c: number }).c;
+      expect(auditCount).toBeGreaterThanOrEqual(2);
+
+      syncer2.stop();
+    } finally {
+      closeDatabase(tmpDir);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels orphaned copier-tagged follower orders on snapshot when master order is missing or terminal', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, {
+      masterAccountId: 100,
+      masterAccountName: 'MASTER-01',
+      followerAccountId: 200,
+      followerAccountName: 'FOLLOWER-01',
+      failsafe: true,
+    });
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH7' }],
+      orders: [
+        {
+          id: 9055,
+          accountId: 200,
+          contractId: 555,
+          action: 'Buy',
+          orderType: 'Limit',
+          orderQty: 6,
+          price: 27571.25,
+          ordStatus: 'Working',
+          text: 'tradosynco:88',
+        },
+      ],
+      positions: [],
+    });
+    await flush();
+
+    const cancelCall = client.sent.find((s) => s.endpoint === 'order/cancelorder');
+    expect(cancelCall?.body.orderId).toBe(9055);
+    syncer.stop();
+  });
+
+  it('triggers flat-position failsafe if Follower opens a position while Master is already flat', async () => {
+    const client = new MockTradovateClient();
+    const syncer = new TradeSyncer(client, {
+      masterAccountId: 100,
+      masterAccountName: 'MASTER-01',
+      followerAccountId: 200,
+      followerAccountName: 'FOLLOWER-01',
+      failsafe: true,
+      failsafeDelayMs: 25,
+    });
+
+    client.emit('sync', {
+      contracts: [{ id: 555, name: 'MNQH7' }],
+      orders: [],
+      positions: [{ id: 1, accountId: 100, contractId: 555, netPos: 0 }],
+    });
+
+    // Follower fills an orphaned Limit order while Master is already flat (0)
+    client.emit('props', {
+      entityType: 'position',
+      eventType: 'Updated',
+      entity: { id: 2, accountId: 200, contractId: 555, netPos: 6 },
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    const liqCall = client.sent.find((s) => s.endpoint === 'order/liquidateposition');
+    expect(liqCall).toBeDefined();
+    expect(liqCall?.body).toEqual({ accountId: 200, contractId: 555, admin: false });
     syncer.stop();
   });
 });
