@@ -47,7 +47,7 @@ export function Sidebar({
               <TuxedoCatIcon className="w-6 h-6" />
             </div>
             <span className="font-headline text-[15px] font-semibold tracking-tight text-dark-on-surface">
-              Trado Synco
+              TradeSync
             </span>
           </div>
           {onCloseMobile && (

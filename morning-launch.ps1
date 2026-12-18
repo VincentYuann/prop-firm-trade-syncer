@@ -36,6 +36,6 @@ Add-Type -AssemblyName System.Windows.Forms
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = [System.Drawing.SystemIcons]::Information
 $notify.Visible = $true
-$notify.ShowBalloonTip(5000, "TradeSyncer Morning Launch", "TradeSyncer has been started.", [System.Windows.Forms.ToolTipIcon]::Info)
+$notify.ShowBalloonTip(5000, "TradeSync Morning Launch", "TradeSync has been started.", [System.Windows.Forms.ToolTipIcon]::Info)
 Start-Sleep -Seconds 2
 $notify.Dispose()

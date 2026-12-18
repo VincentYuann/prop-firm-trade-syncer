@@ -8,7 +8,7 @@ import { closeDatabase } from '../src/storage/db.js';
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradosynco-sqlite-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradesync-sqlite-test-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -84,7 +84,7 @@ describe('AnalyticsStore (SQLite)', () => {
 
     const store = new AnalyticsStore(dir);
     store.importBackup(backup);
-    expect(fs.existsSync(path.join(dir, 'tradosynco.db'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'tradesync.db'))).toBe(true);
 
     const res = store.query();
     expect(res.kpis.totalTrades).toBe(1);

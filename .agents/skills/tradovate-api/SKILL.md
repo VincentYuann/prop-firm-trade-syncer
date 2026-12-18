@@ -39,7 +39,7 @@ description: >-
 - **`ExecutionReport` schema** (`props` `entityType: "executionReport"` or `"ExecutionReport"`):
   - Fields: `id`, `commandId`, `name`, `accountId`, `contractId`, `timestamp`, `tradeDate`, `orderId`, `execType`, `execRefId`, `ordStatus`, `action`, `cumQty`, `avgPx`, `lastQty`, `lastPx`, `rejectReason`, `text` (`<= 8192` chars), `exchangeOrderId`.
   - `execType` enum includes `"Canceled"`, `"Completed"`, `"DoneForDay"`, `"Expired"`, `"New"`, `"OrderStatus"`, `"PendingCancel"`, `"PendingNew"`, `"PendingReplace"`, `"Rejected"`, `"Replaced"`, `"Stopped"`, `"Suspended"`, `"Trade"`, `"TradeCancel"`, `"TradeCorrect"`.
-- **Copier Tagging Rule:** Always send **both** `clOrdId` and `text` (`<= 64` chars, e.g. `"tradosynco:<masterOrderId>"`) on `order/placeorder` and `order/modifyorder`, and check `order.clOrdId ?? orderVersion?.text ?? order.text` when reconciling.
+- **Copier Tagging Rule:** Always send **both** `clOrdId` and `text` (`<= 64` chars, e.g. `"tradesync:<masterOrderId>"`) on `order/placeorder` and `order/modifyorder`, and check `order.clOrdId ?? orderVersion?.text ?? order.text` when reconciling.
 
 ---
 

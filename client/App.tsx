@@ -55,7 +55,8 @@ export function App() {
   const [retryingConnection, setRetryingConnection] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    typeof window !== 'undefined' && window.localStorage.getItem('tradosynco-theme') === 'light'
+    typeof window !== 'undefined' &&
+    (window.localStorage.getItem('tradesync-theme') ?? window.localStorage.getItem('tradosynco-theme')) === 'light'
       ? 'light'
       : 'dark',
   );
@@ -65,7 +66,7 @@ export function App() {
     root.classList.toggle('light', theme === 'light');
     root.classList.toggle('dark', theme === 'dark');
     try {
-      window.localStorage.setItem('tradosynco-theme', theme);
+      window.localStorage.setItem('tradesync-theme', theme);
     } catch {
     }
   }, [theme]);
@@ -261,7 +262,7 @@ export function App() {
               <span className="w-2 h-2 rounded-full bg-loss shrink-0" aria-hidden="true" />
               <span className="font-semibold text-loss shrink-0">Local server offline</span>
               <span className="text-dark-on-muted truncate">
-                SyncDesk backend (127.0.0.1:3847) is not responding — Tradovate logins and sync resume automatically once it is running.
+                TradeSync backend (127.0.0.1:3847) is not responding — Tradovate logins and sync resume automatically once it is running.
               </span>
             </div>
             <button

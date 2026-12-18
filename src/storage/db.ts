@@ -4,12 +4,29 @@ import { DatabaseSync } from 'node:sqlite';
 
 const dbCache = new Map<string, DatabaseSync>();
 
+const DB_FILENAME = 'tradesync.db';
+const LEGACY_DB_FILENAME = 'tradosynco.db';
+
+function migrateLegacyDatabase(rootDir: string, dbPath: string): void {
+  if (fs.existsSync(dbPath)) return;
+  const legacyPath = path.resolve(rootDir, LEGACY_DB_FILENAME);
+  if (!fs.existsSync(legacyPath)) return;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const src = `${legacyPath}${suffix}`;
+    const dest = `${dbPath}${suffix}`;
+    if (fs.existsSync(src) && !fs.existsSync(dest)) {
+      fs.renameSync(src, dest);
+    }
+  }
+}
+
 export function getDatabase(rootDir: string): DatabaseSync {
-  const dbPath = path.resolve(rootDir, 'tradosynco.db');
+  const dbPath = path.resolve(rootDir, DB_FILENAME);
   const existing = dbCache.get(dbPath);
   if (existing) return existing;
 
   fs.mkdirSync(rootDir, { recursive: true });
+  migrateLegacyDatabase(rootDir, dbPath);
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = NORMAL;');
@@ -147,7 +164,7 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 export function closeDatabase(rootDir: string): void {
-  const dbPath = path.resolve(rootDir, 'tradosynco.db');
+  const dbPath = path.resolve(rootDir, DB_FILENAME);
   const db = dbCache.get(dbPath);
   if (db) {
     try {

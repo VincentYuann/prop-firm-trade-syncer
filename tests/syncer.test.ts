@@ -83,8 +83,8 @@ describe('TradeSyncer (Design A)', () => {
           orderQty: 2,
           orderType: 'Market',
           timeInForce: 'Day',
-          clOrdId: 'tradosynco:10',
-          text: 'tradosynco:10',
+          clOrdId: 'tradesync:10',
+          text: 'tradesync:10',
           isAutomated: true,
         },
       },
@@ -127,8 +127,8 @@ describe('TradeSyncer (Design A)', () => {
         orderType: 'Stop',
         stopPrice: 21500,
         timeInForce: 'Day',
-        clOrdId: 'tradosynco:20',
-        text: 'tradosynco:20',
+        clOrdId: 'tradesync:20',
+        text: 'tradesync:20',
         isAutomated: true,
       },
     });
@@ -150,8 +150,8 @@ describe('TradeSyncer (Design A)', () => {
         orderType: 'Stop',
         stopPrice: 21525,
         timeInForce: 'Day',
-        clOrdId: 'tradosynco:20',
-        text: 'tradosynco:20',
+        clOrdId: 'tradesync:20',
+        text: 'tradesync:20',
         isAutomated: true,
       },
     });
@@ -244,8 +244,8 @@ describe('TradeSyncer (Design A)', () => {
           orderQty: 1,
           orderType: 'Market',
           timeInForce: 'Day',
-          clOrdId: 'tradosynco:30',
-          text: 'tradosynco:30',
+          clOrdId: 'tradesync:30',
+          text: 'tradesync:30',
           isAutomated: true,
         },
       },
@@ -403,8 +403,8 @@ describe('TradeSyncer (Design A)', () => {
         orderType: 'Limit',
         price: 21010,
         timeInForce: 'GTC',
-        clOrdId: 'tradosynco:50',
-        text: 'tradosynco:50',
+        clOrdId: 'tradesync:50',
+        text: 'tradesync:50',
         isAutomated: true,
       },
     });
@@ -535,7 +535,7 @@ describe('TradeSyncer (Design A)', () => {
   });
 
   it('tags follower orders with text and hydrates mappings across restart so cancels still propagate', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradosynco-syncer-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradesync-syncer-'));
     try {
       const store = new SqliteSyncerStore(tmpDir);
       const client1 = new MockTradovateClient();
@@ -566,8 +566,8 @@ describe('TradeSyncer (Design A)', () => {
       await flush();
 
       const placeCall = client1.sent.find((s) => s.endpoint === 'order/placeorder');
-      expect(placeCall?.body.clOrdId).toBe('tradosynco:80');
-      expect(placeCall?.body.text).toBe('tradosynco:80');
+      expect(placeCall?.body.clOrdId).toBe('tradesync:80');
+      expect(placeCall?.body.text).toBe('tradesync:80');
       expect(placeCall?.body.customTag50).toBeUndefined();
       syncer1.stop();
 
@@ -604,7 +604,7 @@ describe('TradeSyncer (Design A)', () => {
             orderQty: 6,
             price: 27571.25,
             ordStatus: 'Working',
-            text: 'tradosynco:80',
+            text: 'tradesync:80',
           },
         ],
         positions: [],
@@ -656,7 +656,7 @@ describe('TradeSyncer (Design A)', () => {
           orderQty: 6,
           price: 27571.25,
           ordStatus: 'Working',
-          clOrdId: 'tradosynco:88',
+          clOrdId: 'tradesync:88',
         },
       ],
       positions: [],

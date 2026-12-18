@@ -585,7 +585,7 @@ export function AnalyticsView({ accounts, hasConnections }: AnalyticsViewProps) 
                   {dailyReversed.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-6 text-center text-[12px] text-dark-on-muted">
-                        No daily sessions recorded yet. Click <strong>Sync Tradovate</strong> or trade while SyncDesk is running.
+                        No daily sessions recorded yet. Click <strong>Sync Tradovate</strong> or trade while TradeSync is running.
                       </td>
                     </tr>
                   ) : (
@@ -714,7 +714,7 @@ export function AnalyticsView({ accounts, hasConnections }: AnalyticsViewProps) 
           {/* Tradovate API Limitations & Backup Info */}
           <div className="px-4 py-3 rounded-md bg-dark-surface border border-dark-border text-[12px] text-dark-on-muted flex flex-wrap items-center justify-between gap-2">
             <span>
-              <strong>Local Backup &amp; API Scope:</strong> Tradovate&apos;s REST API has no date-range query params and caps list responses (1k–4k entities), so SyncDesk persists live fills &amp; round-turns in <code className="font-mono text-dark-on-surface">.analytics.json</code> and syncs via <code className="font-mono text-dark-on-surface">/fillPair/list</code>, <code className="font-mono text-dark-on-surface">/fill/list</code>, <code className="font-mono text-dark-on-surface">/fillFee/list</code>, and <code className="font-mono text-dark-on-surface">/cashBalanceLog/deps</code>.
+              <strong>Local Backup &amp; API Scope:</strong> Tradovate&apos;s REST API has no date-range query params and caps list responses (1k–4k entities), so TradeSync persists live fills &amp; round-turns in <code className="font-mono text-dark-on-surface">.analytics.json</code> and syncs via <code className="font-mono text-dark-on-surface">/fillPair/list</code>, <code className="font-mono text-dark-on-surface">/fill/list</code>, <code className="font-mono text-dark-on-surface">/fillFee/list</code>, and <code className="font-mono text-dark-on-surface">/cashBalanceLog/deps</code>.
             </span>
             <span className="font-mono text-[11px] tabular-nums shrink-0">
               {data.syncMeta.lastSyncedAt

@@ -11,7 +11,20 @@ import type {
 import type { ITradovateClient } from './ws-client.js';
 import type { SyncerPersistence } from '../storage/syncer-store.js';
 
-const COPIER_TAG_PREFIX = 'tradosynco:';
+const COPIER_TAG_PREFIX = 'tradesync:';
+const LEGACY_COPIER_TAG_PREFIX = 'tradosynco:';
+
+function parseCopierMasterId(tag: string | undefined): number | null {
+  if (!tag) return null;
+  const prefix = tag.startsWith(COPIER_TAG_PREFIX)
+    ? COPIER_TAG_PREFIX
+    : tag.startsWith(LEGACY_COPIER_TAG_PREFIX)
+      ? LEGACY_COPIER_TAG_PREFIX
+      : null;
+  if (!prefix) return null;
+  const masterId = Number(tag.slice(prefix.length));
+  return Number.isFinite(masterId) ? masterId : null;
+}
 const TERMINAL_ORDER_STATUSES = new Set(['Filled', 'Canceled', 'Completed', 'Expired', 'Rejected']);
 const ACTIVE_ORDER_STATUSES = new Set(['Working', 'PendingNew', 'PendingReplace']);
 
@@ -226,9 +239,8 @@ export class TradeSyncer {
       for (const fOrder of this.followerOrders.values()) {
         if (TERMINAL_ORDER_STATUSES.has(fOrder.ordStatus)) continue;
         const tag = fOrder.clOrdId ?? this.orderVersions.get(fOrder.id)?.text ?? fOrder.text;
-        if (!tag || !tag.startsWith(COPIER_TAG_PREFIX)) continue;
-        const masterId = Number(tag.slice(COPIER_TAG_PREFIX.length));
-        if (!Number.isFinite(masterId)) continue;
+        const masterId = parseCopierMasterId(tag);
+        if (masterId === null) continue;
         const masterOrder = this.orders.get(masterId);
         if (!masterOrder || TERMINAL_ORDER_STATUSES.has(masterOrder.ordStatus)) {
           const state = this.mirrored.get(masterId);

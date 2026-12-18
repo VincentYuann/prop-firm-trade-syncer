@@ -1,8 +1,8 @@
-# Trado Synco — Tradovate Trade Syncer
+# TradeSync — Tradovate Trade Copier
 
 Local Master → Follower trade copier and risk cockpit for Tradovate accounts (including prop-firm-hosted Tradovate logins) using browser-captured session tokens and WebSockets.
 
-![Trado Synco Cockpit](docs/cockpit-demo.png)
+![TradeSync Cockpit](docs/cockpit-demo.png)
 
 ## Quick Start
 
@@ -30,7 +30,7 @@ $weekly = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,
 $weekly.Repetition = (New-ScheduledTaskTrigger -Once -At "9:30AM" -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Hours 2)).Repetition
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName "TradeSyncer Morning Launch" -Action $action -Trigger @($weekly, $logon) -Settings $settings -Force
+Register-ScheduledTask -TaskName "TradeSync Morning Launch" -Action $action -Trigger @($weekly, $logon) -Settings $settings -Force
 ```
 
 ## Dev & Test Commands
