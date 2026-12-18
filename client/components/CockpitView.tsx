@@ -597,13 +597,13 @@ export function CockpitView({
             )}
           </tbody>
         </table>
+      </div>
 
-        <div className="px-6 py-2 bg-dark-surface border-t border-dark-border flex items-center justify-between text-[12px] text-dark-on-muted">
-          <span>
-            {state.accounts.length} account(s) ({followingCount} following)
-          </span>
-          <span>Click any account name to set a nickname</span>
-        </div>
+      <div className="px-6 py-2 bg-dark-surface border-t border-dark-border flex flex-wrap items-center justify-between gap-2 text-[12px] text-dark-on-muted shrink-0">
+        <span>
+          {state.accounts.length} account(s) ({followingCount} following)
+        </span>
+        <span>Click any account name to set a nickname</span>
       </div>
 
       <ResizableBottomPane

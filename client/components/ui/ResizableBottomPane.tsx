@@ -105,7 +105,7 @@ export function ResizableBottomPane({
 
       <section
         aria-label={ariaLabel}
-        style={isCollapsed ? undefined : { height: `${height}px` }}
+        style={isCollapsed ? undefined : { height: `${height}px`, maxHeight: '50vh' }}
         className="flex flex-col bg-dark-bg shrink-0 overflow-hidden"
       >
         <div className="px-6 py-2 bg-dark-surface border-b border-dark-border flex flex-wrap items-center justify-between gap-2 shrink-0">
