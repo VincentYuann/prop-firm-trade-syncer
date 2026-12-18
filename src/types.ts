@@ -215,6 +215,7 @@ export interface SyncSnapshotData {
   fillPairs?: TradovateFillPair[];
   cashBalances?: TradovateCashBalance[];
   userAccountAutoLiqs?: TradovateAutoLiq[];
+  permissionedAccountAutoLiqs?: TradovateAutoLiq[];
   accountRiskStatuses?: TradovateRiskStatus[];
 }
 

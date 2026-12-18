@@ -338,6 +338,7 @@ const ordersMap = new Map<number, TradovateOrder>();
 const orderVersionsMap = new Map<number, TradovateOrderVersion>();
 const contractsMap = new Map<number, string>();
 const autoLiqMap = new Map<number, TradovateAutoLiq>();
+const permissionedAutoLiqMap = new Map<number, TradovateAutoLiq>();
 const riskStatusMap = new Map<number, TradovateRiskStatus>();
 const lockoutStatusMap = new Map<number, AccountLockoutStatus>();
 const eventLogs: Array<{ time: string; message: string }> = [];
@@ -591,7 +592,12 @@ function buildStatePayload() {
       nickname: uiConfig.nicknames[a.id] ?? '',
       cashBalance: cashBalancesMap.get(a.id)?.amount ?? 0,
       realizedPnL: cashBalancesMap.get(a.id)?.realizedPnL ?? 0,
-      autoLiq: autoLiqMap.get(a.id) ?? null,
+      autoLiq: (() => {
+        const base = autoLiqMap.get(a.id);
+        const perm = permissionedAutoLiqMap.get(a.id);
+        if (!base && !perm) return null;
+        return { ...base, ...perm };
+      })(),
       riskStatus: riskStatusMap.get(a.id) ?? null,
       lockout: lockoutStatusMap.get(a.id) ?? null,
     })),
@@ -635,7 +641,11 @@ function isOrderCommandSuccess(res: { failureReason?: string; failureText?: stri
 async function postTradovateAutoLiq(
   accountId: number,
   patch: Record<string, unknown>,
-): Promise<{ errorText?: string; userAccountAutoLiq?: TradovateAutoLiq }> {
+): Promise<{
+  errorText?: string;
+  userAccountAutoLiq?: TradovateAutoLiq;
+  permissionedAccountAutoLiq?: TradovateAutoLiq;
+}> {
   const key = accountConnectionKey.get(accountId);
   const entry = key ? clientsByKey.get(key) : undefined;
   if (!entry?.token.accessToken || !entry.token.restBaseUrl) {
@@ -650,7 +660,11 @@ async function postTradovateAutoLiq(
     },
     body: JSON.stringify({ accountId, ...patch }),
   });
-  let tvData: { errorText?: string; userAccountAutoLiq?: TradovateAutoLiq } = {};
+  let tvData: {
+    errorText?: string;
+    userAccountAutoLiq?: TradovateAutoLiq;
+    permissionedAccountAutoLiq?: TradovateAutoLiq;
+  } = {};
   try {
     tvData = (await tvRes.json()) as typeof tvData;
   } catch {
@@ -753,6 +767,10 @@ function ingestSnapshot(connectionKey: string, snapshot: SyncSnapshotData): void
   for (const al of snapshot.userAccountAutoLiqs ?? []) {
     const accountId = al.accountId ?? al.id;
     if (accountId) autoLiqMap.set(accountId, al);
+  }
+  for (const pal of snapshot.permissionedAccountAutoLiqs ?? []) {
+    const accountId = pal.accountId ?? pal.id;
+    if (accountId) permissionedAutoLiqMap.set(accountId, pal);
   }
   for (const rs of snapshot.accountRiskStatuses ?? []) {
     const accountId = rs.accountId ?? rs.id;
@@ -859,6 +877,16 @@ function handleProps(connectionKey: string, event: TradovatePropsEvent): void {
       } else {
         const prev = autoLiqMap.get(accountId);
         autoLiqMap.set(accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
+      }
+    }
+  } else if (event.entityType === 'permissionedAccountAutoLiq') {
+    const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
+    if (accountId !== null) {
+      if (isDeleted) {
+        permissionedAutoLiqMap.delete(accountId);
+      } else {
+        const prev = permissionedAutoLiqMap.get(accountId);
+        permissionedAutoLiqMap.set(accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
       }
     }
   } else if (event.entityType === 'contract' && typeof e.id === 'number') {
@@ -1553,22 +1581,27 @@ const server = http.createServer(async (req, res) => {
       const tvData = await postTradovateAutoLiq(body.accountId, patch);
       if (tvData.userAccountAutoLiq) {
         autoLiqMap.set(body.accountId, tvData.userAccountAutoLiq);
-      } else {
+      }
+      if (tvData.permissionedAccountAutoLiq) {
+        permissionedAutoLiqMap.set(body.accountId, tvData.permissionedAccountAutoLiq);
+      }
+      if (!tvData.userAccountAutoLiq && !tvData.permissionedAccountAutoLiq) {
         const key = accountConnectionKey.get(body.accountId);
         const entry = key ? clientsByKey.get(key) : undefined;
         if (entry?.token.accessToken && entry.token.restBaseUrl) {
-          const itemRes = await fetch(
-            `${entry.token.restBaseUrl}/userAccountAutoLiq/item?id=${body.accountId}`,
-            {
-              headers: {
-                Authorization: `Bearer ${entry.token.accessToken}`,
-                Accept: 'application/json',
-              },
-            },
-          );
-          if (itemRes.ok) {
-            const liveAutoLiq = (await itemRes.json()) as TradovateAutoLiq;
-            autoLiqMap.set(body.accountId, liveAutoLiq);
+          const [uRes, pRes] = await Promise.all([
+            fetch(`${entry.token.restBaseUrl}/userAccountAutoLiq/item?id=${body.accountId}`, {
+              headers: { Authorization: `Bearer ${entry.token.accessToken}`, Accept: 'application/json' },
+            }),
+            fetch(`${entry.token.restBaseUrl}/permissionedAccountAutoLiq/item?id=${body.accountId}`, {
+              headers: { Authorization: `Bearer ${entry.token.accessToken}`, Accept: 'application/json' },
+            }),
+          ]);
+          if (uRes.ok) {
+            autoLiqMap.set(body.accountId, (await uRes.json()) as TradovateAutoLiq);
+          }
+          if (pRes.ok) {
+            permissionedAutoLiqMap.set(body.accountId, (await pRes.json()) as TradovateAutoLiq);
           }
         }
       }

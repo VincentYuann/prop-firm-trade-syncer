@@ -413,7 +413,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                     </div>
                                   </div>
                                   {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`] && (
-                                    <p role="alert" className="text-[11px] font-medium text-loss-red">
+                                    <p role="alert" className="text-[11px] font-medium text-red-400">
                                       {autoLiqFeedback[`${acc.id}:dailyLossAutoLiq`]}
                                     </p>
                                   )}
@@ -469,7 +469,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                     </div>
                                   </div>
                                   {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`] && (
-                                    <p role="alert" className="text-[11px] font-medium text-loss-red">
+                                    <p role="alert" className="text-[11px] font-medium text-red-400">
                                       {autoLiqFeedback[`${acc.id}:dailyProfitAutoLiq`]}
                                     </p>
                                   )}
