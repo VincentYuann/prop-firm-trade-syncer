@@ -10,12 +10,25 @@ if ($time -lt $start -or $time -gt $end) {
     exit 0
 }
 
-$listening = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue
-if ($listening) {
+$projectDir = $PSScriptRoot
+$dataDir = Join-Path $projectDir "data"
+if (-not (Test-Path $dataDir)) {
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+}
+
+$todayStamp = Join-Path $dataDir (".morning-launched-" + $now.ToString("yyyy-MM-dd"))
+if (Test-Path $todayStamp) {
     exit 0
 }
 
-$projectDir = $PSScriptRoot
+$listening = Get-NetTCPConnection -LocalPort 3847, 5173 -State Listen -ErrorAction SilentlyContinue
+if ($listening) {
+    Set-Content -Path $todayStamp -Value $now.ToString("o") -Encoding ASCII
+    exit 0
+}
+
+Set-Content -Path $todayStamp -Value $now.ToString("o") -Encoding ASCII
+
 $batPath = Join-Path $projectDir "start.bat"
 Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WorkingDirectory $projectDir
 
