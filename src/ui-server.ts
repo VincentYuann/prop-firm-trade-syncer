@@ -8,9 +8,35 @@ import { getDatabase } from './storage/db.js';
 import { SqliteSyncerStore } from './storage/syncer-store.js';
 import { captureTokenWithPlaywright } from './tradovate/auth.js';
 import { TradeSyncer } from './tradovate/syncer.js';
+import {
+  FETCH_TIMEOUT_MS,
+  HttpError,
+  SECURITY_HEADERS,
+  createAllowedOrigins,
+  isAllowedFetchSite,
+  isAllowedOrigin as checkAllowedOrigin,
+  readJsonBody,
+  sendJson,
+} from './server/http.js';
+import {
+  type PersistedUiConfig,
+  type SavedCredential,
+  getConnectionKey,
+  getSessionDirForKey as resolveSessionDir,
+  isValidAccountId,
+  loadUiConfig,
+  readCredentialsStore as loadCredentialsStore,
+  readTokenStore as loadTokenStore,
+  saveUiConfig as persistUiConfig,
+  writeCredentialsStore as persistCredentialsStore,
+  writeTokenStore as persistTokenStore,
+} from './server/stores.js';
+import { getNext1700CtEpochMs } from './server/time.js';
 import type {
+  AccountLockoutStatus,
+  RiskConfig,
   SavedTokenFile,
-  SavedTokenStore,
+  SyncGroup,
   SyncSnapshotData,
   TradovateAccount,
   TradovateAutoLiq,
@@ -27,6 +53,8 @@ import type {
   TradovatePropsEvent,
   TradovateRiskStatus,
 } from './types.js';
+
+export type { AccountLockoutStatus, RiskConfig, SyncGroup };
 import { validateTradovateToken } from './tradovate/validate.js';
 import { TradovateWsClient, type ITradovateClient } from './tradovate/ws-client.js';
 
@@ -38,177 +66,22 @@ const CREDENTIALS_FILE = path.join(DATA_DIR, '.credentials.json');
 const analyticsStore = new AnalyticsStore(DATA_DIR);
 const syncerStore = new SqliteSyncerStore(DATA_DIR);
 const PORT = Number(process.env.PORT ?? 3847);
+const CLIENT_PORT = Number(process.env.CLIENT_PORT ?? 5173);
 
-const MAX_BODY_BYTES = 64 * 1024;
 const RISK_MAX_AMOUNT = 1_000_000;
 const MAX_RATIO = 100;
 
-class HttpError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+const ALLOWED_ORIGINS = createAllowedOrigins([PORT, CLIENT_PORT]);
 
-function isAllowedOrigin(origin: string | undefined): boolean {
-  if (!origin) return true;
-  try {
-    const parsed = new URL(origin);
-    return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      (parsed.hostname === 'localhost' ||
-        parsed.hostname.endsWith('.localhost') ||
-        parsed.hostname === '127.0.0.1' ||
-        parsed.hostname === '[::1]')
-    );
-  } catch {
-    return false;
-  }
-}
-
-function isValidAccountId(id: unknown): id is number {
-  return typeof id === 'number' && Number.isInteger(id) && id > 0;
-}
-
-function getChicagoParts(epochMs: number): {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-} {
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-  const parts = fmt.formatToParts(new Date(epochMs));
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  const rawHour = get('hour');
-  return {
-    year: get('year'),
-    month: get('month'),
-    day: get('day'),
-    hour: rawHour === 24 ? 0 : rawHour,
-    minute: get('minute'),
-    second: get('second'),
-  };
-}
-
-function getNext1700CtEpochMs(nowMs = Date.now()): number {
-  for (let dayOffset = 0; dayOffset <= 1; dayOffset++) {
-    const ref = getChicagoParts(nowMs + dayOffset * 24 * 60 * 60_000);
-    const guessUtc = Date.UTC(ref.year, ref.month - 1, ref.day, 23, 0, 0);
-    const atGuess = getChicagoParts(guessUtc);
-    const deltaMs =
-      (17 - atGuess.hour) * 3_600_000 - atGuess.minute * 60_000 - atGuess.second * 1_000;
-    const target = guessUtc + deltaMs;
-    if (target > nowMs) return target;
-  }
-  return nowMs + 24 * 60 * 60_000;
-}
-
-export interface SyncGroup {
-  id: string;
-  name: string;
-  leaderAccountId: number | null;
-  followers: Record<number, { enabled: boolean; ratio: number }>;
-}
-
-export interface AccountLockoutStatus {
-  locked: boolean;
-  expirationTime: string | null;
-}
-
-export interface RiskConfig {
-  dllEnabled: boolean;
-  dllLimit: number;
-  dptEnabled: boolean;
-  dptTarget: number;
-  intradayLocked: boolean;
-  sessionLocked: boolean;
-  lockReason: string;
-}
-
-interface PersistedUiConfig {
-  nicknames: Record<number, string>;
-  groups: SyncGroup[];
-  activeGroupId: string;
-  failsafe: boolean;
-  risk: RiskConfig;
-}
-
-const DEFAULT_CONFIG: PersistedUiConfig = {
-  nicknames: {},
-  groups: [
-    {
-      id: 'default',
-      name: 'default',
-      leaderAccountId: null,
-      followers: {},
-    },
-  ],
-  activeGroupId: 'default',
-  failsafe: true,
-  risk: {
-    dllEnabled: false,
-    dllLimit: 0,
-    dptEnabled: false,
-    dptTarget: 0,
-    intradayLocked: false,
-    sessionLocked: false,
-    lockReason: '',
-  },
-};
-
-function normalizeUiConfig(parsed: Partial<PersistedUiConfig>): PersistedUiConfig {
-  const risk: RiskConfig = {
-    ...DEFAULT_CONFIG.risk,
-    ...(parsed.risk ?? {}),
-    dllEnabled: false,
-    dptEnabled: false,
-    sessionLocked: false,
-    lockReason: '',
-  };
-  return {
-    ...DEFAULT_CONFIG,
-    ...parsed,
-    risk,
-    groups: parsed.groups?.length ? parsed.groups : DEFAULT_CONFIG.groups,
-  };
-}
-
-function loadUiConfig(): PersistedUiConfig {
-  const db = getDatabase(DATA_DIR);
-  try {
-    const row = db.prepare('SELECT config_json FROM ui_config WHERE id = 1').get() as
-      | { config_json: string }
-      | undefined;
-    if (row?.config_json) {
-      return normalizeUiConfig(JSON.parse(row.config_json) as Partial<PersistedUiConfig>);
-    }
-  } catch {
-  }
-  return structuredClone(DEFAULT_CONFIG);
+function isAllowedOrigin(origin: string | undefined, requireOrigin = false): boolean {
+  return checkAllowedOrigin(ALLOWED_ORIGINS, origin, requireOrigin);
 }
 
 function saveUiConfig(cfg: PersistedUiConfig): void {
-  const db = getDatabase(DATA_DIR);
-  db.prepare(
-    `INSERT INTO ui_config (id, config_json, updated_at) VALUES (1, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
-  ).run(JSON.stringify(cfg), new Date().toISOString());
+  persistUiConfig(DATA_DIR, cfg);
 }
 
-const uiConfig = loadUiConfig();
+const uiConfig = loadUiConfig(DATA_DIR);
 
 interface ClientEntry {
   token: SavedTokenFile;
@@ -270,67 +143,28 @@ let activeCompositeClients: CompositeTradovateClient[] = [];
 let replayingSnapshot = false;
 let broadcastTimer: NodeJS.Timeout | null = null;
 
-function getConnectionKey(token: Pick<SavedTokenFile, 'env' | 'username' | 'userId'>): string {
-  const userPart = token.username?.trim() || 'unknown';
-  const idPart = token.userId ?? 'unknown';
-  return `${token.env}:${userPart}:${idPart}`;
-}
-
-function sanitizeConnectionKey(key: string): string {
-  return key.replace(/[^a-zA-Z0-9._-]/g, '_') || 'default';
-}
-
 function getSessionDirForKey(key: string): string {
-  return path.join(SESSION_DIR, sanitizeConnectionKey(key));
+  return resolveSessionDir(SESSION_DIR, key);
 }
 
 function readTokenStore(): SavedTokenFile[] {
-  if (!fs.existsSync(TOKEN_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf8')) as Partial<SavedTokenStore> &
-      Partial<SavedTokenFile>;
-    if (Array.isArray(parsed.connections)) {
-      return parsed.connections.filter(
-        (c): c is SavedTokenFile =>
-          Boolean(c && typeof c.accessToken === 'string' && typeof c.restBaseUrl === 'string'),
-      );
-    }
-    if (typeof parsed.accessToken === 'string' && typeof parsed.restBaseUrl === 'string') {
-      return [parsed as SavedTokenFile];
-    }
-  } catch {
-  }
-  return [];
+  return loadTokenStore(TOKEN_FILE);
 }
 
 function writeTokenStore(connections: SavedTokenFile[]): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const payload: SavedTokenStore = { connections };
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify(payload, null, 2), 'utf8');
+  persistTokenStore(DATA_DIR, TOKEN_FILE, connections);
 }
 
 function persistClientsToTokenFile(): void {
   writeTokenStore(Array.from(clientsByKey.values()).map((c) => c.token));
 }
 
-interface SavedCredential {
-  username: string;
-  password: string;
+function readCredentialsStore() {
+  return loadCredentialsStore(CREDENTIALS_FILE);
 }
 
-function readCredentialsStore(): Record<string, SavedCredential> {
-  if (!fs.existsSync(CREDENTIALS_FILE)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8')) as Record<string, SavedCredential>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeCredentialsStore(store: Record<string, SavedCredential>): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(store, null, 2), 'utf8');
+function writeCredentialsStore(store: ReturnType<typeof readCredentialsStore>): void {
+  persistCredentialsStore(DATA_DIR, CREDENTIALS_FILE, store);
 }
 
 const savedCredentialsByKey: Record<string, SavedCredential> = readCredentialsStore();
@@ -382,10 +216,13 @@ function reconcileGroupAccounts(accounts: TradovateAccount[]): void {
 
 function pruneExpiredIntradayLock(notify = false): boolean {
   const now = Date.now();
-  const riskWithUntil = uiConfig.risk as RiskConfig & { intradayLockedUntil?: number };
-  if (uiConfig.risk.intradayLocked && typeof riskWithUntil.intradayLockedUntil === 'number' && riskWithUntil.intradayLockedUntil <= now) {
+  if (
+    uiConfig.risk.intradayLocked &&
+    typeof uiConfig.risk.intradayLockedUntil === 'number' &&
+    uiConfig.risk.intradayLockedUntil <= now
+  ) {
     uiConfig.risk.intradayLocked = false;
-    delete riskWithUntil.intradayLockedUntil;
+    delete uiConfig.risk.intradayLockedUntil;
     pushLog('[risk] Intraday rule lock expired at 17:00 CT.');
     saveUiConfig(uiConfig);
     if (notify) {
@@ -427,6 +264,7 @@ async function refreshAccountLockoutStatuses(): Promise<void> {
             Accept: 'application/json',
           },
           body: JSON.stringify({ accountIds }),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
         if (!res.ok) return;
         const data = (await res.json()) as {
@@ -448,7 +286,8 @@ async function refreshAccountLockoutStatuses(): Promise<void> {
             updated = true;
           }
         }
-      } catch {
+      } catch (err) {
+        console.warn('[lockout] Failed to refresh lockout status:', err instanceof Error ? err.message : String(err));
       }
     }),
   );
@@ -662,6 +501,7 @@ async function postTradovateAutoLiq(
       Accept: 'application/json',
     },
     body: JSON.stringify({ accountId, ...patch }),
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   let tvData: {
     errorText?: string;
@@ -813,99 +653,171 @@ function ingestSnapshot(connectionKey: string, snapshot: SyncSnapshotData): void
 }
 
 function handleProps(connectionKey: string, event: TradovatePropsEvent): void {
-  const e = event.entity;
   const isDeleted = event.eventType === 'Deleted';
   let checkRisk = false;
 
-  if (event.entityType === 'cashBalance' && typeof e.accountId === 'number') {
-    if (isDeleted) {
-      cashBalancesMap.delete(e.accountId);
-    } else {
-      const prev = cashBalancesMap.get(e.accountId);
-      const merged = { ...prev, ...(e as unknown as TradovateCashBalance) };
-      cashBalancesMap.set(e.accountId, merged);
-      analyticsStore.ingestCashBalance(merged, {
-        accountsMap,
-        accountNicknames: uiConfig.nicknames,
-      });
-      checkRisk = true;
-    }
-  } else if (event.entityType === 'fillFee' && !isDeleted && typeof e.id === 'number') {
-    analyticsStore.ingestFillFees([e as unknown as TradovateFillFee]);
-  } else if (event.entityType === 'fill' && !isDeleted && typeof e.id === 'number') {
-    analyticsStore.ingestFills([e as unknown as TradovateFill], { ordersMap, contractsMap });
-  } else if (event.entityType === 'fillPair' && !isDeleted && typeof e.id === 'number') {
-    analyticsStore.ingestFillPairs([e as unknown as TradovateFillPair], {
-      positionsMap,
-      accountsMap,
-      accountNicknames: uiConfig.nicknames,
-      contractsMap,
-    });
-  } else if (event.entityType === 'position' && typeof e.id === 'number') {
-    if (isDeleted) {
-      positionsMap.delete(e.id);
-    } else {
-      const prev = positionsMap.get(e.id);
-      positionsMap.set(e.id, { ...prev, ...(e as unknown as TradovatePosition) });
-    }
-  } else if (event.entityType === 'order' && typeof e.id === 'number') {
-    if (isDeleted) {
-      ordersMap.delete(e.id);
-    } else {
-      const prev = ordersMap.get(e.id);
-      ordersMap.set(e.id, { ...prev, ...(e as unknown as TradovateOrder) });
-    }
-  } else if (event.entityType === 'orderVersion' && typeof e.orderId === 'number') {
-    if (isDeleted) {
-      orderVersionsMap.delete(e.orderId);
-    } else {
-      const prev = orderVersionsMap.get(e.orderId);
-      orderVersionsMap.set(e.orderId, { ...prev, ...(e as unknown as TradovateOrderVersion) });
-    }
-  } else if (event.entityType === 'accountRiskStatus') {
-    const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
-    if (accountId !== null) {
+  switch (event.entityType) {
+    case 'cashBalance': {
+      const e = event.entity;
       if (isDeleted) {
-        riskStatusMap.delete(accountId);
+        cashBalancesMap.delete(e.accountId);
       } else {
-        const prev = riskStatusMap.get(accountId);
-        riskStatusMap.set(accountId, { ...prev, ...(e as unknown as TradovateRiskStatus) });
+        const prev = cashBalancesMap.get(e.accountId);
+        const merged: TradovateCashBalance = { ...prev, ...e };
+        cashBalancesMap.set(e.accountId, merged);
+        analyticsStore.ingestCashBalance(merged, {
+          accountsMap,
+          accountNicknames: uiConfig.nicknames,
+        });
+        checkRisk = true;
       }
+      break;
     }
-  } else if (event.entityType === 'userAccountAutoLiq') {
-    const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
-    if (accountId !== null) {
+    case 'fillFee': {
+      if (!isDeleted) analyticsStore.ingestFillFees([event.entity]);
+      break;
+    }
+    case 'fill': {
+      if (!isDeleted) analyticsStore.ingestFills([event.entity], { ordersMap, contractsMap });
+      break;
+    }
+    case 'fillPair': {
+      if (!isDeleted) {
+        analyticsStore.ingestFillPairs([event.entity], {
+          positionsMap,
+          accountsMap,
+          accountNicknames: uiConfig.nicknames,
+          contractsMap,
+        });
+      }
+      break;
+    }
+    case 'position': {
+      const e = event.entity;
+      if (typeof e.id === 'number') {
+        if (isDeleted) {
+          positionsMap.delete(e.id);
+        } else {
+          const prev = positionsMap.get(e.id);
+          const merged: TradovatePosition = {
+            accountId: e.accountId ?? prev?.accountId ?? 0,
+            contractId: e.contractId ?? prev?.contractId ?? 0,
+            netPos: e.netPos ?? prev?.netPos ?? 0,
+            ...prev,
+            ...e,
+            id: e.id,
+          };
+          positionsMap.set(e.id, merged);
+        }
+      }
+      break;
+    }
+    case 'order': {
+      const e = event.entity;
       if (isDeleted) {
-        autoLiqMap.delete(accountId);
+        ordersMap.delete(e.id);
       } else {
-        const prev = autoLiqMap.get(accountId);
-        autoLiqMap.set(accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
+        const prev = ordersMap.get(e.id);
+        const merged: TradovateOrder = {
+          accountId: e.accountId ?? prev?.accountId ?? 0,
+          contractId: e.contractId ?? prev?.contractId ?? 0,
+          action: e.action ?? prev?.action ?? 'Buy',
+          ordStatus: e.ordStatus ?? prev?.ordStatus ?? 'Unknown',
+          ...prev,
+          ...e,
+          id: e.id,
+        };
+        ordersMap.set(e.id, merged);
       }
+      break;
     }
-  } else if (event.entityType === 'permissionedAccountAutoLiq') {
-    const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
-    if (accountId !== null) {
+    case 'orderVersion': {
+      const e = event.entity;
       if (isDeleted) {
-        permissionedAutoLiqMap.delete(accountId);
+        orderVersionsMap.delete(e.orderId);
       } else {
-        const prev = permissionedAutoLiqMap.get(accountId);
-        permissionedAutoLiqMap.set(accountId, { ...prev, ...(e as unknown as TradovateAutoLiq) });
+        const prev = orderVersionsMap.get(e.orderId);
+        const merged: TradovateOrderVersion = {
+          id: e.id ?? prev?.id ?? 0,
+          ...prev,
+          ...e,
+        };
+        orderVersionsMap.set(e.orderId, merged);
       }
+      break;
     }
-  } else if (event.entityType === 'contract' && typeof e.id === 'number') {
-    if (isDeleted) {
-      contractsMap.delete(e.id);
-    } else if (typeof e.name === 'string') {
-      contractsMap.set(e.id, e.name);
+    case 'accountRiskStatus': {
+      const e = event.entity;
+      const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
+      if (accountId !== null) {
+        if (isDeleted) {
+          riskStatusMap.delete(accountId);
+        } else {
+          const prev = riskStatusMap.get(accountId);
+          riskStatusMap.set(accountId, { ...prev, ...e });
+        }
+      }
+      break;
     }
-  } else if (event.entityType === 'account' && typeof e.id === 'number') {
-    if (isDeleted) {
-      accountsMap.delete(e.id);
-      accountConnectionKey.delete(e.id);
-    } else {
-      const prev = accountsMap.get(e.id);
-      accountsMap.set(e.id, { ...prev, ...(e as unknown as TradovateAccount) });
-      accountConnectionKey.set(e.id, connectionKey);
+    case 'userAccountAutoLiq': {
+      const e = event.entity;
+      const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
+      if (accountId !== null) {
+        if (isDeleted) {
+          autoLiqMap.delete(accountId);
+        } else {
+          const prev = autoLiqMap.get(accountId);
+          autoLiqMap.set(accountId, { ...prev, ...e });
+        }
+      }
+      break;
+    }
+    case 'permissionedAccountAutoLiq': {
+      const e = event.entity;
+      const accountId = typeof e.accountId === 'number' ? e.accountId : typeof e.id === 'number' ? e.id : null;
+      if (accountId !== null) {
+        if (isDeleted) {
+          permissionedAutoLiqMap.delete(accountId);
+        } else {
+          const prev = permissionedAutoLiqMap.get(accountId);
+          permissionedAutoLiqMap.set(accountId, { ...prev, ...e });
+        }
+      }
+      break;
+    }
+    case 'contract': {
+      const e = event.entity;
+      if (isDeleted) {
+        contractsMap.delete(e.id);
+      } else if (typeof e.name === 'string') {
+        contractsMap.set(e.id, e.name);
+      }
+      break;
+    }
+    case 'account': {
+      const e = event.entity;
+      if (isDeleted) {
+        accountsMap.delete(e.id);
+        accountConnectionKey.delete(e.id);
+      } else {
+        const prev = accountsMap.get(e.id);
+        const merged: TradovateAccount = {
+          name: e.name ?? prev?.name ?? '',
+          userId: e.userId ?? prev?.userId ?? 0,
+          ...prev,
+          ...e,
+          id: e.id,
+        };
+        accountsMap.set(e.id, merged);
+        accountConnectionKey.set(e.id, connectionKey);
+      }
+      break;
+    }
+    case 'executionReport':
+      break;
+    default: {
+      const _exhaustive: never = event;
+      void _exhaustive;
     }
   }
 
@@ -1084,7 +996,8 @@ async function connectRefreshSession(connectionKey?: string, forceBrowser = fals
           wsUrl: existingEntry.token.wsUrl,
         });
         tokenFile = buildSavedTokenFromReport(report);
-      } catch {
+      } catch (err) {
+        console.warn('[auth] Existing token validation failed; falling back to browser login:', err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -1172,37 +1085,11 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
   broadcastState();
 }
 
-async function readJsonBody<T = Record<string, unknown>>(
-  req: http.IncomingMessage,
-  maxBytes = MAX_BODY_BYTES,
-): Promise<T> {
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    totalBytes += buf.length;
-    if (totalBytes > maxBytes) {
-      req.destroy();
-      throw new HttpError(413, 'Request body too large');
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {} as T;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    throw new HttpError(400, 'Invalid JSON body');
-  }
-}
-
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(body));
-}
-
 const server = http.createServer(async (req, res) => {
   try {
+    if (!isAllowedFetchSite(req.headers['sec-fetch-site'])) {
+      return sendJson(res, 403, { error: 'Forbidden cross-site request' });
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isAllowedOrigin(req.headers.origin)) {
       return sendJson(res, 403, { error: 'Forbidden origin' });
     }
@@ -1341,7 +1228,8 @@ const server = http.createServer(async (req, res) => {
         if (fs.existsSync(sessionDir)) {
           fs.rmSync(sessionDir, { recursive: true, force: true });
         }
-      } catch {
+      } catch (err) {
+        console.warn('[auth] Failed to remove browser session dir:', err instanceof Error ? err.message : String(err));
       }
       rebuildSyncers();
       pushLog(`[auth] Removed connection ${body.connectionKey}.`);
@@ -1522,8 +1410,7 @@ const server = http.createServer(async (req, res) => {
             }
 
             uiConfig.risk.intradayLocked = true;
-            (uiConfig.risk as RiskConfig & { intradayLockedUntil?: number }).intradayLockedUntil =
-              getNext1700CtEpochMs();
+            uiConfig.risk.intradayLockedUntil = getNext1700CtEpochMs();
             pushLog(`[risk] Sent Tradovate AutoLiq changesLocked=true for ${targetIds.size} account(s).`);
           } else {
             uiConfig.risk.intradayLocked = false;
@@ -1597,9 +1484,11 @@ const server = http.createServer(async (req, res) => {
           const [uRes, pRes] = await Promise.all([
             fetch(`${entry.token.restBaseUrl}/userAccountAutoLiq/item?id=${body.accountId}`, {
               headers: { Authorization: `Bearer ${entry.token.accessToken}`, Accept: 'application/json' },
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
             }),
             fetch(`${entry.token.restBaseUrl}/permissionedAccountAutoLiq/item?id=${body.accountId}`, {
               headers: { Authorization: `Bearer ${entry.token.accessToken}`, Accept: 'application/json' },
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
             }),
           ]);
           if (uRes.ok) {
@@ -1663,6 +1552,7 @@ const server = http.createServer(async (req, res) => {
             accountId: item.accountId,
             durationMinutes,
           }),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
 
         let tvData: { ok?: boolean; errorText?: string } = {};
@@ -1752,12 +1642,15 @@ const server = http.createServer(async (req, res) => {
       const now = Date.now();
       if (now - calendarCache.fetchedAt > 5 * 60_000 || calendarCache.items.length === 0) {
         try {
-          const resp = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json');
+          const resp = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          });
           if (resp.ok) {
             const items = (await resp.json()) as unknown[];
             calendarCache = { fetchedAt: now, items };
           }
-        } catch {
+        } catch (err) {
+          console.warn('[calendar] Failed to fetch economic calendar:', err instanceof Error ? err.message : String(err));
         }
       }
       return sendJson(res, 200, { items: calendarCache.items });
@@ -1800,6 +1693,7 @@ const server = http.createServer(async (req, res) => {
         try {
           const r = await fetch(`${baseUrl}${endpoint}`, {
             headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           });
           if (!r.ok) {
             warnings.push(`${endpoint}: HTTP ${r.status}`);
@@ -1897,7 +1791,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Disposition': `attachment; filename="tradovate-syncer-analytics-${new Date().toISOString().slice(0, 10)}.json"`,
-        'Cache-Control': 'no-store',
+        ...SECURITY_HEADERS,
       });
       res.end(JSON.stringify(analyticsStore.exportBackup(), null, 2));
       return;
@@ -1922,17 +1816,19 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on('upgrade', (request, socket, head) => {
+  // Node drops its default socket error handler on `upgrade`; prevent unhandled ECONNRESET crashes.
+  socket.on('error', () => {});
+
   let pathname: string | null = null;
   try {
     pathname = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`).pathname;
   } catch {
-    socket.destroy();
+    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     return;
   }
 
-  if (pathname !== '/ws' || !isAllowedOrigin(request.headers.origin)) {
-    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-    socket.destroy();
+  if (pathname !== '/ws' || !isAllowedOrigin(request.headers.origin, true)) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     return;
   }
 

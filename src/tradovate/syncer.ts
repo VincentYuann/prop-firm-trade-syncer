@@ -1,15 +1,18 @@
 import type {
   OrderAction,
+  OrderStatus,
   OrderType,
   SyncSnapshotData,
   TimeInForce,
   TradovateOrder,
   TradovateOrderVersion,
-  TradovatePosition,
   TradovatePropsEvent,
 } from '../types.js';
 import type { ITradovateClient } from './ws-client.js';
 import type { SyncerPersistence } from '../storage/syncer-store.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('sync');
 
 const COPIER_TAG_PREFIX = 'tradesync:';
 const LEGACY_COPIER_TAG_PREFIX = 'tradosynco:';
@@ -25,8 +28,19 @@ function parseCopierMasterId(tag: string | undefined): number | null {
   const masterId = Number(tag.slice(prefix.length));
   return Number.isFinite(masterId) ? masterId : null;
 }
-const TERMINAL_ORDER_STATUSES = new Set(['Filled', 'Canceled', 'Completed', 'Expired', 'Rejected']);
-const ACTIVE_ORDER_STATUSES = new Set(['Working', 'PendingNew', 'PendingReplace']);
+const TERMINAL_ORDER_STATUSES = new Set<OrderStatus>([
+  'Filled',
+  'Canceled',
+  'Completed',
+  'DoneForDay',
+  'Expired',
+  'Rejected',
+]);
+const ACTIVE_ORDER_STATUSES = new Set<OrderStatus>([
+  'Working',
+  'PendingNew',
+  'PendingReplace',
+]);
 
 interface OrderCommandResult {
   failureReason?: string;
@@ -160,9 +174,11 @@ export class TradeSyncer {
       }
     }
 
-    console.log(
-      `[sync] Snapshot loaded (contracts=${this.contractNames.size}, baselineOrders=${this.baselineOrderIds.size}, hydrated=${this.mirrored.size})`,
-    );
+    log.info('snapshot_loaded', {
+      contracts: this.contractNames.size,
+      baselineOrders: this.baselineOrderIds.size,
+      hydrated: this.mirrored.size,
+    });
 
     this.reconcileAfterSnapshot();
   }
@@ -273,101 +289,127 @@ export class TradeSyncer {
   }
 
   private handleProps(event: TradovatePropsEvent): void {
-    if (event.entityType === 'contract') {
-      const id = Number(event.entity.id);
-      const name = typeof event.entity.name === 'string' ? event.entity.name : '';
-      if (id && name) this.contractNames.set(id, name);
-      return;
-    }
-
-    if (event.entityType === 'orderVersion') {
-      this.recordAudit(event.eventType, event.entityType, event.entity);
-      const ov = event.entity as unknown as TradovateOrderVersion;
-      if (!ov?.orderId) return;
-      const prev = this.orderVersions.get(ov.orderId);
-      this.orderVersions.set(ov.orderId, { ...prev, ...ov });
-      const existingOrder = this.orders.get(ov.orderId);
-      if (existingOrder && existingOrder.accountId === this.config.masterAccountId) {
-        this.enqueueOrder(ov.orderId);
+    switch (event.entityType) {
+      case 'contract': {
+        const { id, name } = event.entity;
+        if (id && name) this.contractNames.set(id, name);
+        return;
       }
-      return;
-    }
 
-    if (event.entityType === 'executionReport' || event.entityType === 'ExecutionReport') {
-      this.recordAudit(event.eventType, event.entityType, event.entity);
-      const exec = event.entity as {
-        orderId?: number;
-        accountId?: number;
-        cumQty?: number;
-        lastQty?: number;
-      };
-      if (!exec?.orderId || exec.accountId !== this.config.masterAccountId) return;
-      const prev = this.execFilledQty.get(exec.orderId) ?? 0;
-      const next =
-        typeof exec.cumQty === 'number'
-          ? Math.max(prev, exec.cumQty)
-          : typeof exec.lastQty === 'number'
-            ? prev + exec.lastQty
-            : prev;
-      this.execFilledQty.set(exec.orderId, next);
-      this.enqueueOrder(exec.orderId);
-      return;
-    }
-
-    if (event.entityType === 'order') {
-      this.recordAudit(event.eventType, event.entityType, event.entity);
-      const incoming = event.entity as unknown as TradovateOrder;
-      if (!incoming?.id) return;
-      const prev = this.orders.get(incoming.id);
-      const merged: TradovateOrder = { ...prev, ...incoming };
-      if (event.eventType === 'Deleted') {
-        merged.ordStatus = 'Canceled';
+      case 'orderVersion': {
+        this.recordAudit(event.eventType, event.entityType, { ...event.entity });
+        const ov = event.entity;
+        const prev = this.orderVersions.get(ov.orderId);
+        const merged: TradovateOrderVersion = {
+          id: ov.id ?? prev?.id ?? 0,
+          ...prev,
+          ...ov,
+        };
+        this.orderVersions.set(ov.orderId, merged);
+        const existingOrder = this.orders.get(ov.orderId);
+        if (existingOrder && existingOrder.accountId === this.config.masterAccountId) {
+          this.enqueueOrder(ov.orderId);
+        }
+        return;
       }
-      this.orders.set(incoming.id, merged);
 
-      if (merged.accountId === this.config.followerAccountId) {
+      case 'executionReport': {
+        this.recordAudit(event.eventType, event.entityType, { ...event.entity });
+        const exec = event.entity;
+        if (!exec.orderId || exec.accountId !== this.config.masterAccountId) return;
+        const prev = this.execFilledQty.get(exec.orderId) ?? 0;
+        const next =
+          typeof exec.cumQty === 'number'
+            ? Math.max(prev, exec.cumQty)
+            : typeof exec.lastQty === 'number'
+              ? prev + exec.lastQty
+              : prev;
+        this.execFilledQty.set(exec.orderId, next);
+        this.enqueueOrder(exec.orderId);
+        return;
+      }
+
+      case 'order': {
+        this.recordAudit(event.eventType, event.entityType, { ...event.entity });
+        const incoming = event.entity;
+        const prev = this.orders.get(incoming.id);
+        const merged: TradovateOrder = {
+          accountId: incoming.accountId ?? prev?.accountId ?? 0,
+          contractId: incoming.contractId ?? prev?.contractId ?? 0,
+          action: incoming.action ?? prev?.action ?? 'Buy',
+          ordStatus:
+            event.eventType === 'Deleted'
+              ? 'Canceled'
+              : (incoming.ordStatus ?? prev?.ordStatus ?? 'Unknown'),
+          ...prev,
+          ...incoming,
+          id: incoming.id,
+        };
         if (event.eventType === 'Deleted') {
-          this.followerOrders.delete(incoming.id);
-        } else {
-          this.followerOrders.set(incoming.id, merged);
+          merged.ordStatus = 'Canceled';
+        }
+        this.orders.set(incoming.id, merged);
+
+        if (merged.accountId === this.config.followerAccountId) {
+          if (event.eventType === 'Deleted') {
+            this.followerOrders.delete(incoming.id);
+          } else {
+            this.followerOrders.set(incoming.id, merged);
+          }
+          return;
+        }
+
+        if (merged.accountId === this.config.masterAccountId) {
+          this.enqueueOrder(merged.id);
         }
         return;
       }
 
-      if (merged.accountId === this.config.masterAccountId) {
-        this.enqueueOrder(merged.id);
-      }
-      return;
-    }
+      case 'position': {
+        const pos = event.entity;
+        if (!pos.contractId) return;
 
-    if (event.entityType === 'position') {
-      const pos = event.entity as unknown as TradovatePosition;
-      if (!pos?.contractId) return;
-
-      if (pos.accountId === this.config.followerAccountId) {
-        const nextNet = pos.netPos ?? 0;
-        this.followerPositions.set(pos.contractId, nextNet);
-        if (this.failsafe && nextNet !== 0 && (this.masterPositions.get(pos.contractId) ?? 0) === 0) {
-          this.scheduleFlatFailsafe(pos.contractId);
+        if (pos.accountId === this.config.followerAccountId) {
+          const nextNet = pos.netPos ?? 0;
+          this.followerPositions.set(pos.contractId, nextNet);
+          if (this.failsafe && nextNet !== 0 && (this.masterPositions.get(pos.contractId) ?? 0) === 0) {
+            this.scheduleFlatFailsafe(pos.contractId);
+          }
+          return;
         }
-        return;
-      }
 
-      if (pos.accountId === this.config.masterAccountId) {
-        const prevNet = this.masterPositions.get(pos.contractId) ?? 0;
-        const nextNet = pos.netPos ?? 0;
-        this.masterPrevPositions.set(pos.contractId, prevNet);
-        this.masterPositions.set(pos.contractId, nextNet);
+        if (pos.accountId === this.config.masterAccountId) {
+          const prevNet = this.masterPositions.get(pos.contractId) ?? 0;
+          const nextNet = pos.netPos ?? 0;
+          this.masterPrevPositions.set(pos.contractId, prevNet);
+          this.masterPositions.set(pos.contractId, nextNet);
 
-        if (this.failsafe && prevNet !== 0 && nextNet === 0) {
-          this.scheduleFlatFailsafe(pos.contractId);
-        } else if (nextNet !== 0) {
-          const existingTimer = this.failsafeTimers.get(pos.contractId);
-          if (existingTimer) {
-            clearTimeout(existingTimer);
-            this.failsafeTimers.delete(pos.contractId);
+          if (this.failsafe && prevNet !== 0 && nextNet === 0) {
+            this.scheduleFlatFailsafe(pos.contractId);
+          } else if (nextNet !== 0) {
+            const existingTimer = this.failsafeTimers.get(pos.contractId);
+            if (existingTimer) {
+              clearTimeout(existingTimer);
+              this.failsafeTimers.delete(pos.contractId);
+            }
           }
         }
+        return;
+      }
+
+      case 'account':
+      case 'cashBalance':
+      case 'fill':
+      case 'fillFee':
+      case 'fillPair':
+      case 'accountRiskStatus':
+      case 'userAccountAutoLiq':
+      case 'permissionedAccountAutoLiq':
+        return;
+
+      default: {
+        const _exhaustive: never = event;
+        void _exhaustive;
       }
     }
   }
@@ -452,9 +494,12 @@ export class TradeSyncer {
       if (delta <= 0) {
         state.filledCopiedQty += rawDelta;
         this.persistState(state);
-        console.log(
-          `[sync] Skipped closing ${order.action} ${rawDelta} ${symbol} on ${this.config.followerAccountName} (follower already flat)`,
-        );
+        log.info('skipped_close_follower_flat', {
+          action: order.action,
+          rawDelta,
+          symbol,
+          follower: this.config.followerAccountName,
+        });
         return;
       }
 
@@ -522,11 +567,8 @@ export class TradeSyncer {
     }
 
     if (
-      (ordStatus === 'Canceled' ||
-        ordStatus === 'Completed' ||
-        ordStatus === 'Expired' ||
-        ordStatus === 'Rejected' ||
-        ordStatus === 'DoneForDay') &&
+      TERMINAL_ORDER_STATUSES.has(ordStatus) &&
+      ordStatus !== 'Filled' &&
       state.followerOrderId &&
       !state.canceled
     ) {
@@ -606,9 +648,18 @@ export class TradeSyncer {
     }
     state.lastSent = { ...params };
     this.persistState(state);
-    console.log(
-      `[sync] Placed ${params.action} ${params.orderQty} ${params.symbol} ${params.orderType} on ${this.config.followerAccountName} (masterOrder=${state.masterOrderId} -> followerOrder=${res.orderId ?? 'N/A'}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
-    );
+    log.info('order_placed', {
+      action: params.action,
+      qty: params.orderQty,
+      symbol: params.symbol,
+      orderType: params.orderType,
+      follower: this.config.followerAccountName,
+      masterOrderId: state.masterOrderId,
+      followerOrderId: res.orderId ?? null,
+      detectMs,
+      wsRttMs,
+      totalMs,
+    });
   }
 
   private async modifyFollowerOrder(
@@ -649,9 +700,15 @@ export class TradeSyncer {
     assertOrderSuccess('order/modifyorder', res);
     state.lastSent = { ...params };
     this.persistState(state);
-    console.log(
-      `[sync] Modified followerOrder=${params.orderId} (qty=${params.orderQty}, price=${params.price ?? '-'}, stop=${params.stopPrice ?? '-'}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
-    );
+    log.info('order_modified', {
+      followerOrderId: params.orderId,
+      qty: params.orderQty,
+      price: params.price ?? null,
+      stopPrice: params.stopPrice ?? null,
+      detectMs,
+      wsRttMs,
+      totalMs,
+    });
   }
 
   private async cancelFollowerOrder(state: MirroredOrderState, receivedAt: number): Promise<void> {
@@ -674,9 +731,13 @@ export class TradeSyncer {
     assertOrderSuccess('order/cancelorder', res);
     state.canceled = true;
     this.persistState(state);
-    console.log(
-      `[sync] Canceled followerOrder=${state.followerOrderId} (masterOrder=${state.masterOrderId}, detect=${detectMs}ms, wsRtt=${wsRttMs}ms, total=${totalMs}ms)`,
-    );
+    log.info('order_canceled', {
+      followerOrderId: state.followerOrderId ?? null,
+      masterOrderId: state.masterOrderId,
+      detectMs,
+      wsRttMs,
+      totalMs,
+    });
   }
 
   private scheduleFlatFailsafe(contractId: number): void {

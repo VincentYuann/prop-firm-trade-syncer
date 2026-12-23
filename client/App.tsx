@@ -119,10 +119,19 @@ export function App() {
         }
       };
       ws.onmessage = (evt) => {
+        if (typeof evt.data !== 'string') return;
         try {
-          const msg = JSON.parse(evt.data as string) as { type: string; data: AppState };
-          if (msg.type === 'state' && msg.data) {
-            setState(msg.data);
+          const parsed: unknown = JSON.parse(evt.data);
+          if (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            'type' in parsed &&
+            'data' in parsed &&
+            parsed.type === 'state' &&
+            typeof parsed.data === 'object' &&
+            parsed.data !== null
+          ) {
+            setState(parsed.data as AppState);
           }
         } catch {
         }

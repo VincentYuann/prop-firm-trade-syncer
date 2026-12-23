@@ -18,6 +18,12 @@ interface AnalyticsViewProps {
 
 type DateRangePreset = 'all' | 'today' | '7d' | '30d' | 'month';
 
+const DATE_RANGE_PRESETS = new Set<string>(['all', 'today', '7d', '30d', 'month']);
+
+function isDateRangePreset(value: string): value is DateRangePreset {
+  return DATE_RANGE_PRESETS.has(value);
+}
+
 function toLocalDateStr(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -325,7 +331,12 @@ export function AnalyticsView({ accounts, hasConnections }: AnalyticsViewProps) 
             </SelectContent>
           </Select>
 
-          <Select value={dateRange} onValueChange={(v) => setDateRange(v as DateRangePreset)}>
+          <Select
+            value={dateRange}
+            onValueChange={(v) => {
+              if (isDateRangePreset(v)) setDateRange(v);
+            }}
+          >
             <SelectTrigger className="w-36 h-8 text-[12px]" aria-label="Filter by date range">
               <SelectValue placeholder="All Stored" />
             </SelectTrigger>

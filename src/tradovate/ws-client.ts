@@ -1,7 +1,11 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { maskToken, renewAccessToken } from './auth.js';
-import type { SyncSnapshotData, TradovateContract, TradovatePropsEvent } from '../types.js';
+import { createLogger } from '../logger.js';
+import { isRecord, parseTradovatePropsEvent, parseWsFrames } from './parse.js';
+import type { SyncSnapshotData } from '../types.js';
+
+const log = createLogger('ws');
 
 export interface ITradovateClient extends EventEmitter {
   request<T = Record<string, unknown>>(endpoint: string, body?: unknown): Promise<T>;
@@ -106,10 +110,11 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
           Authorization: `Bearer ${this.options.accessToken}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       if (!res.ok) return null;
-      const data = (await res.json()) as Partial<TradovateContract>;
-      return typeof data?.name === 'string' ? data.name : null;
+      const data: unknown = await res.json();
+      return isRecord(data) && typeof data.name === 'string' ? data.name : null;
     } catch {
       return null;
     }
@@ -144,7 +149,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
               }
             })
             .catch((err) => {
-              failInitial(err instanceof Error ? err : new Error(String(err)));
+              failInitial(err instanceof Error ? err : new Error(String(err), { cause: err }));
               ws.close();
             });
           return;
@@ -155,13 +160,15 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
         }
 
         if (msg.startsWith('c[')) {
-          console.warn(`[ws] Server closed socket: ${msg}`);
+          log.warn('server_close', { raw: msg });
           let closeCode: number | undefined;
           let closeReason = '';
           try {
-            const parsed = JSON.parse(msg.slice(1)) as [number?, string?];
-            closeCode = typeof parsed[0] === 'number' ? parsed[0] : undefined;
-            closeReason = typeof parsed[1] === 'string' ? parsed[1] : '';
+            const parsed: unknown = JSON.parse(msg.slice(1));
+            if (Array.isArray(parsed)) {
+              closeCode = typeof parsed[0] === 'number' ? parsed[0] : undefined;
+              closeReason = typeof parsed[1] === 'string' ? parsed[1] : '';
+            }
           } catch {
           }
           failInitial(
@@ -187,12 +194,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
 
         if (!msg.startsWith('a[')) return;
 
-        let frames: Array<{ i?: number; s?: number; d?: unknown; e?: string }> = [];
-        try {
-          frames = JSON.parse(msg.slice(1)) as typeof frames;
-        } catch {
-          return;
-        }
+        const frames = parseWsFrames(msg.slice(1));
 
         for (const frame of frames) {
           if (typeof frame.i === 'number') {
@@ -211,21 +213,23 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
             continue;
           }
 
-          if (frame.e === 'props' && frame.d && typeof frame.d === 'object') {
-            this.emit('props', frame.d as TradovatePropsEvent);
-          } else if (frame.e === 'shutdown' && frame.d && typeof frame.d === 'object') {
-            const shutdown = frame.d as { reasonCode?: string; reason?: string };
-            console.warn(
-              `[ws] Server shutdown notice (${shutdown.reasonCode ?? 'unknown'}${shutdown.reason ? `: ${shutdown.reason}` : ''})`,
-            );
-            this.emit('shutdown', shutdown);
+          if (frame.e === 'props') {
+            const parsedEvent = parseTradovatePropsEvent(frame.d);
+            if (parsedEvent) {
+              this.emit('props', parsedEvent);
+            }
+          } else if (frame.e === 'shutdown' && isRecord(frame.d)) {
+            const reasonCode = typeof frame.d.reasonCode === 'string' ? frame.d.reasonCode : undefined;
+            const reason = typeof frame.d.reason === 'string' ? frame.d.reason : undefined;
+            log.warn('server_shutdown', { reasonCode: reasonCode ?? 'unknown', reason: reason ?? '' });
+            this.emit('shutdown', { reasonCode, reason });
           }
         }
       });
 
       ws.on('error', (err) => {
-        const error = err instanceof Error ? err : new Error(String(err));
-        console.error(`[ws] Error: ${error.message}`);
+        const error = err instanceof Error ? err : new Error(String(err), { cause: err });
+        log.error('error', { message: error.message });
         failInitial(error);
       });
 
@@ -233,7 +237,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
         this.clearHeartbeatAndWatchdog();
         this.rejectAllPending(new Error(`WebSocket closed (code=${code})`));
         const reasonText = reason.toString();
-        console.log(`[ws] Disconnected (code=${code}${reasonText ? `, reason=${reasonText}` : ''})`);
+        log.info('disconnected', { code, reason: reasonText || undefined });
         failInitial(new Error(`WebSocket closed before ready (code=${code})`));
 
         if (!this.closedManually && !this.pausedForAuth) {
@@ -251,7 +255,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    console.warn(`[ws] ${reason} — pausing reconnects and requesting fresh login.`);
+    log.warn('auth_expired', { reason });
     try {
       this.ws?.close();
     } catch {
@@ -260,7 +264,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
   }
 
   private async handleOpenFrame(): Promise<void> {
-    console.log(`[ws] Connected to ${this.options.wsUrl}; authorizing (${maskToken(this.options.accessToken)})...`);
+    log.info('authorizing', { wsUrl: this.options.wsUrl, token: maskToken(this.options.accessToken) });
     try {
       await this.request('authorize', this.options.accessToken);
     } catch (err) {
@@ -270,7 +274,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
       }
       throw err;
     }
-    console.log('[ws] Authorized. Requesting user/syncrequest...');
+    log.info('authorized');
     const syncBody = typeof this.options.userId === 'number' ? { users: [this.options.userId] } : {};
     const snapshot = await this.request<SyncSnapshotData>('user/syncrequest', syncBody);
     this.emit('sync', snapshot);
@@ -291,7 +295,7 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
 
     this.watchdogTimer = setInterval(() => {
       if (Date.now() - this.lastMessageAt > STALE_TIMEOUT_MS) {
-        console.warn('[ws] Watchdog: no server traffic in 15s, forcing reconnect...');
+        log.warn('watchdog_timeout', { staleMs: STALE_TIMEOUT_MS });
         this.ws?.terminate();
       }
     }, 5000);
@@ -301,11 +305,11 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
     if (this.reconnectTimer || this.closedManually) return;
     const delayMs = Math.min(30_000, 1000 * 2 ** Math.min(this.reconnectAttempt, 5));
     this.reconnectAttempt += 1;
-    console.log(`[ws] Reconnecting in ${Math.round(delayMs / 1000)}s...`);
+    log.info('reconnect_scheduled', { delaySec: Math.round(delayMs / 1000) });
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.openSocket().catch((err) => {
-        console.error(`[ws] Reconnect failed: ${err instanceof Error ? err.message : String(err)}`);
+        log.error('reconnect_failed', { message: err instanceof Error ? err.message : String(err) });
       });
     }, delayMs);
   }
@@ -358,7 +362,10 @@ export class TradovateWsClient extends EventEmitter implements ITradovateClient 
         this.options.accessToken = data.accessToken;
         this.options.expirationTime = data.expirationTime ?? null;
         this.options.onTokenRenewed?.(data.accessToken, this.options.expirationTime);
-        console.log(`[ws] Token renewed (${maskToken(data.accessToken)}, expires ${this.options.expirationTime ?? 'unknown'})`);
+        log.info('token_renewed', {
+          token: maskToken(data.accessToken),
+          expirationTime: this.options.expirationTime ?? 'unknown',
+        });
         this.scheduleTokenRenewal();
       } else {
         console.warn('[ws] Token renewal response missing accessToken; retrying in 2m.');

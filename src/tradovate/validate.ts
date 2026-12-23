@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import WebSocket from 'ws';
 import { getRestBaseUrl, getWsUrl, maskToken, renewAccessToken } from './auth.js';
+import { createLogger } from '../logger.js';
+import { isRecord, parseTradovateAccounts, parseWsFrames } from './parse.js';
 import type { SavedTokenFile, TradovateAccount, TradovateEnv } from '../types.js';
+
+const log = createLogger('validate');
 
 interface RenewResponse {
   accessToken?: string;
@@ -30,16 +34,18 @@ async function fetchAccounts(restBaseUrl: string, token: string): Promise<Tradov
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
     },
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new Error(`GET /account/list failed (HTTP ${res.status}): ${body}`);
   }
-  const data = (await res.json()) as unknown;
-  if (!Array.isArray(data)) {
-    throw new Error('GET /account/list returned unexpected non-array response.');
+  const data: unknown = await res.json();
+  const accounts = parseTradovateAccounts(data);
+  if (!accounts) {
+    throw new Error('GET /account/list returned unexpected account payload.');
   }
-  return data as TradovateAccount[];
+  return accounts;
 }
 
 async function renewToken(restBaseUrl: string, token: string): Promise<RenewResponse | null> {
@@ -70,7 +76,11 @@ function testWebSocketSmoke(
       reject(new Error(`WebSocket smoke test timed out after ${timeoutMs}ms.`));
     }, timeoutMs);
 
-    const finish = (err: Error | null, result?: { verified: boolean; summary: string }) => {
+    type SmokeResult =
+      | { ok: true; value: { verified: boolean; summary: string } }
+      | { ok: false; error: Error };
+
+    const finish = (outcome: SmokeResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -78,8 +88,8 @@ function testWebSocketSmoke(
         ws.close();
       } catch {
       }
-      if (err) reject(err);
-      else resolve(result!);
+      if (outcome.ok) resolve(outcome.value);
+      else reject(outcome.error);
     };
 
     ws.on('message', (raw) => {
@@ -92,24 +102,22 @@ function testWebSocketSmoke(
         return;
       }
       if (msg.startsWith('c[')) {
-        finish(new Error(`Tradovate WebSocket closed by server: ${msg}`));
+        finish({ ok: false, error: new Error(`Tradovate WebSocket closed by server: ${msg}`) });
         return;
       }
       if (!msg.startsWith('a[')) {
         return;
       }
 
-      let frames: Array<{ i?: number; s?: number; d?: Record<string, unknown> }> = [];
-      try {
-        frames = JSON.parse(msg.slice(1)) as typeof frames;
-      } catch {
-        return;
-      }
+      const frames = parseWsFrames(msg.slice(1));
 
       for (const frame of frames) {
         if (frame.i === 1) {
           if (frame.s !== 200) {
-            finish(new Error(`WebSocket authorize failed (status ${frame.s}): ${JSON.stringify(frame.d)}`));
+            finish({
+              ok: false,
+              error: new Error(`WebSocket authorize failed (status ${frame.s}): ${JSON.stringify(frame.d)}`),
+            });
             return;
           }
           authorized = true;
@@ -117,16 +125,22 @@ function testWebSocketSmoke(
           ws.send(`user/syncrequest\n2\n\n${syncPayload}`);
         } else if (frame.i === 2 && authorized) {
           if (frame.s !== 200) {
-            finish(new Error(`user/syncrequest failed (status ${frame.s}): ${JSON.stringify(frame.d)}`));
+            finish({
+              ok: false,
+              error: new Error(`user/syncrequest failed (status ${frame.s}): ${JSON.stringify(frame.d)}`),
+            });
             return;
           }
-          const d = frame.d ?? {};
+          const d = isRecord(frame.d) ? frame.d : {};
           const acctCount = Array.isArray(d.accounts) ? d.accounts.length : 0;
           const posCount = Array.isArray(d.positions) ? d.positions.length : 0;
           const ordCount = Array.isArray(d.orders) ? d.orders.length : 0;
-          finish(null, {
-            verified: true,
-            summary: `WS authorized + user/syncrequest OK (accounts=${acctCount}, positions=${posCount}, orders=${ordCount})`,
+          finish({
+            ok: true,
+            value: {
+              verified: true,
+              summary: `WS authorized + user/syncrequest OK (accounts=${acctCount}, positions=${posCount}, orders=${ordCount})`,
+            },
           });
           return;
         }
@@ -134,12 +148,12 @@ function testWebSocketSmoke(
     });
 
     ws.on('error', (err) => {
-      finish(err instanceof Error ? err : new Error(String(err)));
+      finish({ ok: false, error: err instanceof Error ? err : new Error(String(err), { cause: err }) });
     });
 
     ws.on('close', (code) => {
       if (!settled) {
-        finish(new Error(`WebSocket closed unexpectedly (code ${code}).`));
+        finish({ ok: false, error: new Error(`WebSocket closed unexpectedly (code ${code}).`) });
       }
     });
   });
@@ -153,10 +167,10 @@ export async function validateTradovateToken(
   const restBaseUrl = endpoints?.restBaseUrl ?? getRestBaseUrl(env);
   const wsUrl = endpoints?.wsUrl ?? getWsUrl(env);
   let activeToken = rawToken.trim();
-  console.log(`[validate] Checking REST ${restBaseUrl}/account/list (${maskToken(activeToken)})...`);
+  log.info('rest_check_start', { restBaseUrl, token: maskToken(activeToken) });
 
   const accounts = await fetchAccounts(restBaseUrl, activeToken);
-  console.log(`[validate] REST /account/list OK — ${accounts.length} account(s) found.`);
+  log.info('rest_check_ok', { accountCount: accounts.length });
 
   let expirationTime: string | null = null;
   let userId: number | null = accounts[0]?.userId ?? null;
@@ -168,16 +182,14 @@ export async function validateTradovateToken(
     expirationTime = renewed.expirationTime ?? null;
     userId = renewed.userId ?? userId;
     username = renewed.name ?? null;
-    console.log(
-      `[validate] REST /auth/renewaccesstoken OK (expires: ${expirationTime ?? 'unknown'}).`,
-    );
+    log.info('token_renewed', { expirationTime: expirationTime ?? 'unknown' });
   } else {
-    console.log('[validate] /auth/renewaccesstoken unavailable or skipped; continuing with captured token.');
+    log.info('token_renew_skipped');
   }
 
-  console.log(`[validate] Running WebSocket smoke test on ${wsUrl}...`);
+  log.info('ws_smoke_start', { wsUrl });
   const ws = await testWebSocketSmoke(wsUrl, activeToken, userId);
-  console.log(`[validate] ${ws.summary}`);
+  log.info('ws_smoke_ok', { summary: ws.summary });
 
   return {
     env,

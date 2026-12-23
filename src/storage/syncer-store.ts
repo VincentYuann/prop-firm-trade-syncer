@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getDatabase } from './db.js';
+import { isRecord } from '../tradovate/parse.js';
 import type { OrderType, TimeInForce } from '../types.js';
 
 export interface PersistedMirroredOrder {
@@ -39,6 +40,31 @@ export interface SyncerPersistence {
   loadMappings(followerAccountId: number): PersistedMirroredOrder[];
   saveMapping(entry: PersistedMirroredOrder): void;
   appendAudit(entry: OrderAuditEntry): void;
+}
+
+function parseLastSent(raw: string | null): PersistedMirroredOrder['lastSent'] {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.orderQty !== 'number' ||
+    typeof parsed.orderType !== 'string' ||
+    typeof parsed.timeInForce !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    orderQty: parsed.orderQty,
+    orderType: parsed.orderType as OrderType,
+    price: typeof parsed.price === 'number' ? parsed.price : undefined,
+    stopPrice: typeof parsed.stopPrice === 'number' ? parsed.stopPrice : undefined,
+    timeInForce: parsed.timeInForce as TimeInForce,
+  };
 }
 
 export class SqliteSyncerStore implements SyncerPersistence {
@@ -87,25 +113,15 @@ export class SqliteSyncerStore implements SyncerPersistence {
       last_sent_json: string | null;
     }>;
 
-    return rows.map((r) => {
-      let lastSent: PersistedMirroredOrder['lastSent'];
-      if (r.last_sent_json) {
-        try {
-          lastSent = JSON.parse(r.last_sent_json) as PersistedMirroredOrder['lastSent'];
-        } catch {
-          lastSent = undefined;
-        }
-      }
-      return {
-        masterOrderId: r.master_order_id,
-        followerAccountId: r.follower_account_id,
-        followerOrderId: r.follower_order_id ?? undefined,
-        contractId: r.contract_id ?? undefined,
-        filledCopiedQty: r.filled_copied_qty,
-        canceled: Boolean(r.canceled),
-        lastSent,
-      };
-    });
+    return rows.map((r) => ({
+      masterOrderId: r.master_order_id,
+      followerAccountId: r.follower_account_id,
+      followerOrderId: r.follower_order_id ?? undefined,
+      contractId: r.contract_id ?? undefined,
+      filledCopiedQty: r.filled_copied_qty,
+      canceled: Boolean(r.canceled),
+      lastSent: parseLastSent(r.last_sent_json),
+    }));
   }
 
   saveMapping(entry: PersistedMirroredOrder): void {

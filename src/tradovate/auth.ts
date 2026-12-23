@@ -1,10 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
+import { createLogger } from '../logger.js';
+import { isRecord, parseTradovateAccounts } from './parse.js';
 import type { CapturedAuth, TradovateAccount, TradovateEnv } from '../types.js';
+
+const log = createLogger('auth');
 
 const TRADOVATE_WEB_URL = 'https://trader.tradovate.com';
 const LOGIN_TIMEOUT_MS = 180_000;
+const FETCH_TIMEOUT_MS = 10_000;
 
 export function maskToken(token: string): string {
   if (token.length <= 16) return '***';
@@ -68,16 +73,18 @@ async function probeAccountOrigins(
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) continue;
-      const data = (await res.json()) as unknown;
-      if (Array.isArray(data) && data.length > 0) {
+      const data: unknown = await res.json();
+      const accounts = parseTradovateAccounts(data);
+      if (accounts && accounts.length > 0) {
         const wsOrigin = item.origin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
         return {
           env: item.env,
           restBaseUrl,
           wsUrl: `${wsOrigin}/v1/websocket`,
-          accounts: data as TradovateAccount[],
+          accounts,
         };
       }
     } catch {
@@ -95,7 +102,7 @@ async function launchBrowserContext(sessionDir: string): Promise<BrowserContext>
 
   for (const channel of ['chrome', 'msedge'] as const) {
     try {
-      console.log(`[auth] Launching ${channel} (profile: ${sessionDir})...`);
+      log.info('browser_launch', { channel, sessionDir });
       return await chromium.launchPersistentContext(sessionDir, {
         ...launchOptions,
         ignoreDefaultArgs: ['--enable-automation'],
@@ -171,9 +178,11 @@ export async function captureTokenWithPlaywright(options: {
       if (seenTokens.has(dedupeKey)) return;
       seenTokens.add(dedupeKey);
 
-      console.log(
-        `[auth] Observed candidate token (${maskToken(token)}) via ${observedFrom} [${observedEnv ?? 'unknown'}]`,
-      );
+      log.info('candidate_token', {
+        token: maskToken(token),
+        observedFrom,
+        observedEnv: observedEnv ?? 'unknown',
+      });
 
       const candidateOrigins: Array<{ env: TradovateEnv; origin: string }> = [];
       if (observedOrigin) {
@@ -193,9 +202,7 @@ export async function captureTokenWithPlaywright(options: {
 
       const matched = await probeAccountOrigins(token, candidateOrigins);
       if (matched) {
-        console.log(
-          `[auth] Found ${matched.accounts.length} account(s) on ${matched.restBaseUrl}!`,
-        );
+        log.info('accounts_found', { count: matched.accounts.length, restBaseUrl: matched.restBaseUrl });
         finishOk({
           env: matched.env,
           restBaseUrl: matched.restBaseUrl,
@@ -206,9 +213,7 @@ export async function captureTokenWithPlaywright(options: {
         return;
       }
 
-      console.log(
-        '[auth] 0 accounts on that token yet — waiting for you to enter Simulation / Demo...',
-      );
+      log.info('waiting_for_env_selection');
     };
 
     const attachPageListeners = (page: Page) => {
@@ -232,8 +237,8 @@ export async function captureTokenWithPlaywright(options: {
         const contentType = res.headers()['content-type'] ?? '';
         if (!contentType.includes('application/json')) return;
         try {
-          const json = (await res.json()) as { accessToken?: unknown };
-          if (typeof json?.accessToken === 'string') {
+          const json: unknown = await res.json();
+          if (isRecord(json) && typeof json.accessToken === 'string') {
             void considerToken(
               detectEnvFromUrl(url),
               extractApiOrigin(url),
@@ -248,7 +253,7 @@ export async function captureTokenWithPlaywright(options: {
       page.on('websocket', (ws) => {
         const wsUrl = ws.url();
         if (!isTradingApiUrl(wsUrl)) return;
-        console.log(`[auth] WS opened: ${wsUrl}`);
+        log.info('ws_opened', { wsUrl });
         ws.on('framesent', (frame) => {
           const payload = typeof frame.payload === 'string' ? frame.payload : '';
           if (payload.startsWith('authorize\n')) {
@@ -395,12 +400,12 @@ export async function captureTokenWithPlaywright(options: {
     const page = context.pages()[0] ?? null;
     const openLogin = async () => {
       const targetPage = page ?? (await context.newPage());
-      console.log(`[auth] Opening ${TRADOVATE_WEB_URL} — please sign in and select Demo/Live...`);
+      log.info('opening_login_page', { url: TRADOVATE_WEB_URL });
       await targetPage.goto(TRADOVATE_WEB_URL, { waitUntil: 'domcontentloaded' });
     };
 
     void openLogin().catch((err) => {
-      finishErr(err instanceof Error ? err : new Error(String(err)));
+      finishErr(err instanceof Error ? err : new Error(String(err), { cause: err }));
     });
   });
 }
@@ -418,19 +423,16 @@ export async function renewAccessToken(restBaseUrl: string, token: string): Prom
     Authorization: `Bearer ${token}`,
     Accept: 'application/json',
   };
-  let res = await fetch(url, { method: 'GET', headers });
+  let res = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (res.status === 405) {
-    res = await fetch(url, { method: 'POST', headers });
+    res = await fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   }
-  const data = (await res.json().catch(() => null)) as {
-    accessToken?: string;
-    expirationTime?: string;
-    errorText?: string;
-  } | null;
+  const raw: unknown = await res.json().catch(() => null);
+  const data = isRecord(raw) ? raw : null;
   return {
     status: res.status,
-    accessToken: data?.accessToken,
-    expirationTime: data?.expirationTime,
-    errorText: data?.errorText,
+    accessToken: typeof data?.accessToken === 'string' ? data.accessToken : undefined,
+    expirationTime: typeof data?.expirationTime === 'string' ? data.expirationTime : undefined,
+    errorText: typeof data?.errorText === 'string' ? data.errorText : undefined,
   };
 }

@@ -1,3 +1,27 @@
+import type {
+  AccountLockoutStatus,
+  AnalyticsResponse,
+  DailyAnalyticsPoint,
+  InstrumentAnalyticsRow,
+  OrderAction,
+  OrderStatus,
+  RiskConfig,
+  StoredTrade,
+  SyncGroup,
+  TradovateAutoLiq,
+  TradovateEnv,
+  TradovateRiskStatus,
+} from '../src/types';
+
+export type {
+  AnalyticsResponse,
+  DailyAnalyticsPoint,
+  InstrumentAnalyticsRow,
+  RiskConfig,
+  StoredTrade as AnalyticsTrade,
+  SyncGroup,
+};
+
 export type NavTab = 'cockpit' | 'analytics' | 'connections' | 'risk' | 'calendar';
 
 export interface AccountView {
@@ -8,24 +32,9 @@ export interface AccountView {
   active?: boolean;
   cashBalance: number;
   realizedPnL: number;
-  autoLiq: {
-    changesLocked?: boolean;
-    trailingMaxDrawdown?: number;
-    trailingMaxDrawdownLimit?: number;
-    trailingMaxDrawdownMode?: string;
-    dailyLossAutoLiq?: number;
-    dailyProfitAutoLiq?: number;
-  } | null;
-  riskStatus: {
-    adminAlert?: boolean;
-    liquidateOnly?: boolean;
-    adminAction?: string;
-    status?: string;
-  } | null;
-  lockout: {
-    locked: boolean;
-    expirationTime: string | null;
-  } | null;
+  autoLiq: Omit<TradovateAutoLiq, 'id' | 'accountId'> | null;
+  riskStatus: Omit<TradovateRiskStatus, 'id' | 'accountId'> | null;
+  lockout: AccountLockoutStatus | null;
 }
 
 export interface PositionView {
@@ -42,8 +51,8 @@ export interface OrderView {
   accountId: number;
   contractId: number;
   contractName: string;
-  action: 'Buy' | 'Sell';
-  ordStatus: string;
+  action: OrderAction;
+  ordStatus: OrderStatus;
   orderType: string;
   orderQty: number;
   price?: number;
@@ -51,27 +60,10 @@ export interface OrderView {
   timestamp?: string;
 }
 
-export interface SyncGroup {
-  id: string;
-  name: string;
-  leaderAccountId: number | null;
-  followers: Record<number, { enabled: boolean; ratio: number }>;
-}
-
-export interface RiskConfig {
-  dllEnabled: boolean;
-  dllLimit: number;
-  dptEnabled: boolean;
-  dptTarget: number;
-  intradayLocked: boolean;
-  sessionLocked: boolean;
-  lockReason: string;
-}
-
 export interface ConnectionView {
   key: string;
   username: string | null;
-  env: 'demo' | 'live';
+  env: TradovateEnv;
   wsUrl: string;
   wsConnected: boolean;
   authConnecting: boolean;
@@ -86,7 +78,7 @@ export interface AppState {
     hasToken: boolean;
     wsConnected: boolean;
     authConnecting: boolean;
-    env: 'demo' | 'live' | null;
+    env: TradovateEnv | null;
     wsUrl: string | null;
     restBaseUrl: string | null;
     username: string | null;
@@ -112,87 +104,4 @@ export interface CalendarItem {
   impact: string;
   forecast: string;
   previous: string;
-}
-
-export interface AnalyticsTrade {
-  id: number;
-  positionId: number;
-  accountId: number | null;
-  accountName: string;
-  contractId: number;
-  symbol: string;
-  side: 'Long' | 'Short';
-  qty: number;
-  entryPrice: number;
-  exitPrice: number;
-  entryTime: string;
-  exitTime: string;
-  tradeDate: string;
-  grossPnl: number;
-  fees: number;
-  netPnl: number;
-  durationSec: number;
-  source: 'tradovate-pair' | 'tradovate-log';
-}
-
-export interface DailyAnalyticsPoint {
-  date: string;
-  tradesCount: number;
-  wins: number;
-  losses: number;
-  grossPnl: number;
-  fees: number;
-  netPnl: number;
-  cumulativePnl: number;
-  drawdown: number;
-}
-
-export interface InstrumentAnalyticsRow {
-  symbol: string;
-  trades: number;
-  contracts: number;
-  wins: number;
-  losses: number;
-  winRate: number;
-  grossPnl: number;
-  fees: number;
-  netPnl: number;
-}
-
-export interface AnalyticsResponse {
-  kpis: {
-    netPnl: number;
-    grossPnl: number;
-    totalFees: number;
-    totalTrades: number;
-    winningTrades: number;
-    losingTrades: number;
-    winRate: number;
-    profitFactor: number | null;
-    avgWin: number;
-    avgLoss: number;
-    expectancy: number;
-    maxDrawdown: number;
-    currentDrawdown: number;
-    totalContracts: number;
-    tradingDays: number;
-    winningDays: number;
-    dayWinRate: number;
-    bestDayPnl: number;
-    worstDayPnl: number;
-    consistencyPct: number | null;
-    consistencyTargetPct: number;
-    consistencyPass: boolean;
-    additionalProfitNeeded: number;
-  };
-  dailySeries: DailyAnalyticsPoint[];
-  byInstrument: InstrumentAnalyticsRow[];
-  trades: AnalyticsTrade[];
-  syncMeta: {
-    lastSyncedAt: string | null;
-    storedFills: number;
-    storedTrades: number;
-    storedDailySnapshots: number;
-    storedLogs: number;
-  };
 }
