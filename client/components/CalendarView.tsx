@@ -5,7 +5,7 @@ import { Checkbox } from './ui/Checkbox';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/Popover';
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'NZD', 'CNY'] as const;
-const IMPACTS = ['High', 'Medium', 'Low'] as const;
+const IMPACTS = ['High', 'Medium', 'Low', 'Holiday'] as const;
 
 function getDayKey(isoDate: string): string {
   const d = new Date(isoDate);
@@ -32,7 +32,7 @@ export function CalendarView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCurrencies, setSelectedCurrencies] = useState<Set<string>>(() => new Set(['USD']));
-  const [selectedImpacts, setSelectedImpacts] = useState<Set<string>>(() => new Set(['High', 'Medium']));
+  const [selectedImpacts, setSelectedImpacts] = useState<Set<string>>(() => new Set(['High', 'Medium', 'Holiday']));
 
   const loadCalendar = useCallback(async () => {
     setLoading(true);
@@ -109,9 +109,10 @@ export function CalendarView() {
   }, [items, selectedCurrencies, selectedImpacts]);
 
   const impactFolderColor = (impact: string) => {
-    if (impact === 'High') return 'text-loss';
-    if (impact === 'Medium') return 'text-master-gold';
-    return 'text-dark-on-muted';
+    if (impact === 'High') return 'text-impact-high';
+    if (impact === 'Medium') return 'text-impact-medium';
+    if (impact === 'Low') return 'text-impact-low';
+    return 'text-impact-holiday';
   };
 
   return (
@@ -296,8 +297,8 @@ export function CalendarView() {
                             <span
                               className={`material-symbols-outlined text-[18px] ${impactFolderColor(item.impact)}`}
                               style={{ fontVariationSettings: "'FILL' 1" }}
-                              title={`${item.impact} impact`}
-                              aria-label={`${item.impact} impact`}
+                              title={item.impact}
+                              aria-label={item.impact}
                             >
                               folder
                             </span>

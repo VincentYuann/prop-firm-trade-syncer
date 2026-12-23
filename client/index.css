@@ -19,6 +19,10 @@
   --color-flatten-red-hover: #B91C1C;
   --color-on-flatten-red: #FFFFFF;
   --color-master-gold: #FACC15;
+  --color-impact-high: #F87171;
+  --color-impact-medium: #FB923C;
+  --color-impact-low: #FACC15;
+  --color-impact-holiday: #94A3B8;
 
   --font-headline: "Public Sans", sans-serif;
   --font-body: "Manrope", sans-serif;
@@ -46,6 +50,10 @@
   --color-on-profit-bg: #166534;
   --color-loss: #DC2626;
   --color-master-gold: #92400E;
+  --color-impact-high: #DC2626;
+  --color-impact-medium: #EA580C;
+  --color-impact-low: #CA8A04;
+  --color-impact-holiday: #64748B;
 }
 
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
