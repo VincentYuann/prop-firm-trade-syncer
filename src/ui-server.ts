@@ -279,11 +279,16 @@ async function refreshAccountLockoutStatuses(): Promise<void> {
         if (!Array.isArray(data.statuses)) return;
         for (const s of data.statuses) {
           if (typeof s.accountId === 'number') {
-            lockoutStatusMap.set(s.accountId, {
-              locked: Boolean(s.locked),
-              expirationTime: s.endTime ?? s.expirationTime ?? s.lockedUntil ?? null,
-            });
-            updated = true;
+            const nextLocked = Boolean(s.locked);
+            const nextExpiration = s.endTime ?? s.expirationTime ?? s.lockedUntil ?? null;
+            const prev = lockoutStatusMap.get(s.accountId);
+            if (!prev || prev.locked !== nextLocked || prev.expirationTime !== nextExpiration) {
+              lockoutStatusMap.set(s.accountId, {
+                locked: nextLocked,
+                expirationTime: nextExpiration,
+              });
+              updated = true;
+            }
           }
         }
       } catch (err) {
