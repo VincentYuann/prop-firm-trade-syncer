@@ -186,6 +186,10 @@ let calendarCache: { fetchedAt: number; items: unknown[] } = { fetchedAt: 0, ite
 
 const wss = new WebSocketServer({ noServer: true });
 
+function formatConnectionLabel(key: string): string {
+  return key.replace(':unknown:', ':');
+}
+
 function pushLog(message: string): void {
   const time = new Date().toTimeString().slice(0, 8);
   eventLogs.unshift({ time, message });
@@ -652,7 +656,17 @@ function ingestSnapshot(connectionKey: string, snapshot: SyncSnapshotData): void
   }
 
   reconcileGroupAccounts(Array.from(accountsMap.values()));
-  pushLog(`[ws] Synced snapshot (${connectionKey}): accounts=${accountsMap.size}, positions=${positionsMap.size}, orders=${ordersMap.size}`);
+  const openPositions = Array.from(positionsMap.values()).filter((p) => (p.netPos ?? 0) !== 0).length;
+  const workingOrders = Array.from(ordersMap.values()).filter(
+    (o) =>
+      o.ordStatus === 'Working' ||
+      o.ordStatus === 'PendingNew' ||
+      o.ordStatus === 'PendingReplace' ||
+      o.ordStatus === 'Suspended',
+  ).length;
+  pushLog(
+    `[ws] Synced (${formatConnectionLabel(connectionKey)}): ${accountsMap.size} accounts, ${openPositions} open positions, ${workingOrders} working orders`,
+  );
   broadcastState();
   void refreshAccountLockoutStatuses();
 }
@@ -876,7 +890,7 @@ function createClientEntry(key: string, tokenFile: SavedTokenFile, initialError:
         current.token.accessToken = nextToken;
         current.token.expirationTime = nextExpiration;
         persistClientsToTokenFile();
-        pushLog(`[auth] Renewed Tradovate access token (${key}).`);
+        pushLog(`[auth] Renewed Tradovate access token (${formatConnectionLabel(key)}).`);
         broadcastState();
       }
     },
@@ -901,14 +915,14 @@ function createClientEntry(key: string, tokenFile: SavedTokenFile, initialError:
   ws.on('authExpired', () => {
     entry.connected = false;
     entry.lastError = 'Access token expired. Click Refresh to reconnect.';
-    pushLog(`[auth] Token expired (${key}) — WebSocket paused.`);
+    pushLog(`[auth] Token expired (${formatConnectionLabel(key)}) — WebSocket paused.`);
     broadcastState();
 
     const creds = savedCredentialsByKey[key];
     const lastAttempt = lastAutoRefreshByKey.get(key) ?? 0;
     if (creds?.username && creds?.password && Date.now() - lastAttempt > 120_000) {
       lastAutoRefreshByKey.set(key, Date.now());
-      pushLog(`[auth] Auto-refreshing expired session (${key}) using saved credentials...`);
+      pushLog(`[auth] Auto-refreshing expired session (${formatConnectionLabel(key)}) using saved credentials...`);
       void connectRefreshSession(key);
     }
   });
@@ -963,7 +977,7 @@ async function connectAddSession(): Promise<void> {
     await movePendingSessionDir(pendingDir, key);
     await connectTokenEntry(key, tokenFile);
     persistClientsToTokenFile();
-    pushLog(`[auth] Connected ${key}.`);
+    pushLog(`[auth] Connected ${formatConnectionLabel(key)}.`);
   } catch (err) {
     globalAuthError = err instanceof Error ? err.message : String(err);
     pushLog(`[auth] Connection error: ${globalAuthError}`);
@@ -1007,7 +1021,7 @@ async function connectRefreshSession(connectionKey?: string, forceBrowser = fals
     }
 
     if (!tokenFile) {
-      pushLog(`[auth] Opening browser login to refresh ${targetKey}...`);
+      pushLog(`[auth] Opening browser login to refresh ${formatConnectionLabel(targetKey)}...`);
       broadcastState();
       const captured = await captureTokenWithPlaywright({
         sessionDir: getSessionDirForKey(targetKey),
@@ -1028,7 +1042,7 @@ async function connectRefreshSession(connectionKey?: string, forceBrowser = fals
     }
     await connectTokenEntry(nextKey, tokenFile);
     persistClientsToTokenFile();
-    pushLog(`[auth] Refreshed ${nextKey}.`);
+    pushLog(`[auth] Refreshed ${formatConnectionLabel(nextKey)}.`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const current = clientsByKey.get(targetKey);
@@ -1037,7 +1051,7 @@ async function connectRefreshSession(connectionKey?: string, forceBrowser = fals
     } else {
       globalAuthError = msg;
     }
-    pushLog(`[auth] Refresh error (${targetKey}): ${msg}`);
+    pushLog(`[auth] Refresh error (${formatConnectionLabel(targetKey)}): ${msg}`);
   } finally {
     authConnectingKeys.delete(targetKey);
     broadcastState();
@@ -1048,7 +1062,7 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
   const savedList = readTokenStore();
   if (savedList.length === 0) {
     if (!interactiveIfNeeded) {
-      pushLog('[auth] No .token.json found. Use Connections -> Connect Tradovate.');
+      pushLog('[auth] No .token.json found. Use Connections -> Add Connection.');
       return;
     }
     await connectAddSession();
@@ -1071,7 +1085,7 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       createClientEntry(existingKey, existing, msg);
-      pushLog(`[auth] Saved token invalid (${existingKey}): ${msg}`);
+      pushLog(`[auth] Saved token invalid (${formatConnectionLabel(existingKey)}): ${msg}`);
       const creds = savedCredentialsByKey[existingKey];
       if (creds?.username && creds?.password) {
         shouldAutoLogin = true;
@@ -1081,7 +1095,7 @@ async function initializeSession(interactiveIfNeeded: boolean): Promise<void> {
     }
     if (shouldAutoLogin) {
       lastAutoRefreshByKey.set(existingKey, Date.now());
-      pushLog(`[auth] Auto-logging in (${existingKey}) with saved credentials...`);
+      pushLog(`[auth] Auto-logging in (${formatConnectionLabel(existingKey)}) with saved credentials...`);
       void connectRefreshSession(existingKey);
     }
   }
@@ -1172,7 +1186,7 @@ const server = http.createServer(async (req, res) => {
       if (body.clear) {
         delete savedCredentialsByKey[body.connectionKey];
         writeCredentialsStore(savedCredentialsByKey);
-        pushLog(`[auth] Cleared auto-login credentials for ${body.connectionKey}.`);
+        pushLog(`[auth] Cleared auto-login credentials for ${formatConnectionLabel(body.connectionKey)}.`);
       } else {
         const username = String(body.username ?? '').trim();
         const password = String(body.password ?? '');
@@ -1181,7 +1195,7 @@ const server = http.createServer(async (req, res) => {
         }
         savedCredentialsByKey[body.connectionKey] = { username, password };
         writeCredentialsStore(savedCredentialsByKey);
-        pushLog(`[auth] Saved local auto-login credentials for ${body.connectionKey}.`);
+        pushLog(`[auth] Saved local auto-login credentials for ${formatConnectionLabel(body.connectionKey)}.`);
       }
       const entry = clientsByKey.get(body.connectionKey);
       if (entry && entry.lastError && /auto-login failed|saved credentials|saved username or password/i.test(entry.lastError)) {
@@ -1256,7 +1270,7 @@ const server = http.createServer(async (req, res) => {
         console.warn('[auth] Failed to remove browser session dir:', err instanceof Error ? err.message : String(err));
       }
       rebuildSyncers();
-      pushLog(`[auth] Removed connection ${body.connectionKey}.`);
+      pushLog(`[auth] Removed connection ${formatConnectionLabel(body.connectionKey)}.`);
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
     }
@@ -1656,7 +1670,7 @@ const server = http.createServer(async (req, res) => {
             failed++;
           }
         }
-        pushLog(`[order] Canceled ${succeeded}/${working.length} working/accepted order(s)${failed ? ` (${failed} failed)` : ''}.`);
+        pushLog(`[order] Canceled ${succeeded}/${working.length} working order(s)${failed ? ` (${failed} failed)` : ''}.`);
       }
       broadcastState();
       return sendJson(res, 200, buildStatePayload());
