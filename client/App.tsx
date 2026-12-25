@@ -358,6 +358,15 @@ export function App() {
             onRemoveConnection={(connectionKey) =>
               postJson('/api/auth/remove', { connectionKey })
             }
+            onLoadCredentials={async (connectionKey) => {
+              try {
+                const res = await fetch(`/api/auth/credentials?connectionKey=${encodeURIComponent(connectionKey)}`);
+                if (!res.ok) return null;
+                return (await res.json()) as { username: string; password: string };
+              } catch {
+                return null;
+              }
+            }}
             onSaveCredentials={(connectionKey, username, password) =>
               postJson('/api/auth/credentials', { connectionKey, username, password })
             }

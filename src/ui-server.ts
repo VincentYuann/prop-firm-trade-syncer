@@ -1136,6 +1136,21 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 202, { started: true });
     }
 
+    if (req.method === 'GET' && pathname === '/api/auth/credentials') {
+      const connectionKey = requestUrl.searchParams.get('connectionKey') ?? '';
+      if (!connectionKey) {
+        throw new HttpError(400, 'connectionKey is required');
+      }
+      if (!clientsByKey.has(connectionKey)) {
+        throw new HttpError(404, 'Connection not found');
+      }
+      const saved = savedCredentialsByKey[connectionKey];
+      return sendJson(res, 200, {
+        username: saved?.username ?? '',
+        password: saved?.password ?? '',
+      });
+    }
+
     if (req.method === 'POST' && pathname === '/api/auth/credentials') {
       const body = await readJsonBody<{
         connectionKey?: string;
@@ -1162,6 +1177,10 @@ const server = http.createServer(async (req, res) => {
         savedCredentialsByKey[body.connectionKey] = { username, password };
         writeCredentialsStore(savedCredentialsByKey);
         pushLog(`[auth] Saved local auto-login credentials for ${body.connectionKey}.`);
+      }
+      const entry = clientsByKey.get(body.connectionKey);
+      if (entry && entry.lastError && /auto-login failed|saved credentials|saved username or password/i.test(entry.lastError)) {
+        entry.lastError = null;
       }
       broadcastState();
       return sendJson(res, 200, buildStatePayload());

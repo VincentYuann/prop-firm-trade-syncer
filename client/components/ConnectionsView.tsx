@@ -12,6 +12,7 @@ interface ConnectionsViewProps {
   onRefreshAll: () => Promise<boolean> | void;
   onRefreshConnection: (connectionKey: string, forceBrowser?: boolean) => Promise<boolean> | void;
   onRemoveConnection: (connectionKey: string) => Promise<boolean> | void;
+  onLoadCredentials: (connectionKey: string) => Promise<{ username: string; password: string } | null>;
   onSaveCredentials: (connectionKey: string, username: string, password: string) => Promise<boolean> | void;
   onClearCredentials: (connectionKey: string) => Promise<boolean> | void;
 }
@@ -43,6 +44,7 @@ export function ConnectionsView({
   onRefreshAll,
   onRefreshConnection,
   onRemoveConnection,
+  onLoadCredentials,
   onSaveCredentials,
   onClearCredentials,
 }: ConnectionsViewProps) {
@@ -50,10 +52,30 @@ export function ConnectionsView({
   const [editingCredKey, setEditingCredKey] = useState<string | null>(null);
   const [credUser, setCredUser] = useState('');
   const [credPass, setCredPass] = useState('');
+  const [showCredPass, setShowCredPass] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<
     { type: 'remove'; key: string; label: string } | { type: 'clear-creds'; key: string; label: string } | null
   >(null);
   const confirmDialogRef = useRef<HTMLDialogElement>(null);
+
+  const openCredentialsEditor = (conn: AppState['connections'][number]) => {
+    setEditingCredKey(conn.key);
+    setCredUser(conn.username ?? '');
+    setCredPass('');
+    setShowCredPass(false);
+    if (conn.hasSavedCredentials) {
+      void onLoadCredentials(conn.key).then((saved) => {
+        if (!saved) return;
+        setCredUser((prev) => saved.username || prev);
+        setCredPass(saved.password ?? '');
+      });
+    }
+  };
+
+  const closeCredentialsEditor = () => {
+    setEditingCredKey(null);
+    setShowCredPass(false);
+  };
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
@@ -171,17 +193,15 @@ export function ConnectionsView({
                           size="xs"
                           onClick={() => {
                             if (editingCredKey === conn.key) {
-                              setEditingCredKey(null);
+                              closeCredentialsEditor();
                             } else {
-                              setEditingCredKey(conn.key);
-                              setCredUser(conn.username ?? '');
-                              setCredPass('');
+                              openCredentialsEditor(conn);
                             }
                           }}
                           className={conn.hasSavedCredentials ? 'border-profit/50 text-profit' : ''}
                           title={
                             conn.hasSavedCredentials
-                              ? 'Auto-login credentials saved (click to update or clear)'
+                              ? 'Auto-login credentials saved (click to view, update, or clear)'
                               : 'Save credentials for auto-login on token expiry'
                           }
                           aria-label="Configure auto-login credentials"
@@ -197,7 +217,7 @@ export function ConnectionsView({
                           disabled={conn.authConnecting}
                           aria-busy={conn.authConnecting}
                           onClick={() => void onRefreshConnection(conn.key)}
-                          title="Refresh session token"
+                          title="Re-validate token (opens browser login only if expired)"
                           aria-label="Refresh session"
                         >
                           <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
@@ -240,7 +260,7 @@ export function ConnectionsView({
                           if (!credUser.trim() || !credPass) return;
                           const ok = await onSaveCredentials(conn.key, credUser.trim(), credPass);
                           if (ok !== false) {
-                            setEditingCredKey(null);
+                            closeCredentialsEditor();
                             setCredPass('');
                           }
                         }}
@@ -258,15 +278,28 @@ export function ConnectionsView({
                             aria-label="Tradovate username"
                             className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px] text-dark-on-surface"
                           />
-                          <input
-                            type="password"
-                            required
-                            value={credPass}
-                            onChange={(e) => setCredPass(e.target.value)}
-                            placeholder="Tradovate password"
-                            aria-label="Tradovate password"
-                            className="px-2.5 py-1 rounded bg-dark-surface border border-dark-border text-[12px] text-dark-on-surface"
-                          />
+                          <div className="relative flex items-center">
+                            <input
+                              type={showCredPass ? 'text' : 'password'}
+                              required
+                              value={credPass}
+                              onChange={(e) => setCredPass(e.target.value)}
+                              placeholder="Tradovate password"
+                              aria-label="Tradovate password"
+                              className="w-full pl-2.5 pr-8 py-1 rounded bg-dark-surface border border-dark-border text-[12px] text-dark-on-surface"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowCredPass((prev) => !prev)}
+                              aria-label={showCredPass ? 'Hide password' : 'Show password'}
+                              title={showCredPass ? 'Hide password' : 'Show password'}
+                              className="absolute right-1.5 inline-flex items-center justify-center p-0.5 text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                                {showCredPass ? 'visibility_off' : 'visibility'}
+                              </span>
+                            </button>
+                          </div>
                         </div>
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
@@ -278,7 +311,7 @@ export function ConnectionsView({
                                   size="xs"
                                   disabled={conn.authConnecting}
                                   onClick={() => {
-                                    setEditingCredKey(null);
+                                    closeCredentialsEditor();
                                     void onRefreshConnection(conn.key, true);
                                   }}
                                 >
@@ -308,7 +341,7 @@ export function ConnectionsView({
                               type="button"
                               variant="secondary"
                               size="xs"
-                              onClick={() => setEditingCredKey(null)}
+                              onClick={closeCredentialsEditor}
                             >
                               Cancel
                             </Button>
@@ -320,17 +353,27 @@ export function ConnectionsView({
                       </form>
                     )}
 
-                    {conn.lastError && (
-                      <div className="p-3 border-b border-dark-border bg-dark-bg">
-                        <AlertBanner
-                          actionLabel="Refresh"
-                          actionDisabled={conn.authConnecting}
-                          onAction={() => void onRefreshConnection(conn.key)}
-                        >
-                          {conn.lastError}
-                        </AlertBanner>
-                      </div>
-                    )}
+                    {conn.lastError && (() => {
+                      const isCredError =
+                        /auto-login failed|saved credentials|saved username or password/i.test(conn.lastError);
+                      return (
+                        <div className="p-3 border-b border-dark-border bg-dark-bg">
+                          <AlertBanner
+                            actionLabel={isCredError ? 'Update Credentials' : 'Refresh'}
+                            actionDisabled={conn.authConnecting}
+                            onAction={() => {
+                              if (isCredError) {
+                                openCredentialsEditor(conn);
+                              } else {
+                                void onRefreshConnection(conn.key);
+                              }
+                            }}
+                          >
+                            {conn.lastError}
+                          </AlertBanner>
+                        </div>
+                      );
+                    })()}
 
                     <div className="bg-dark-bg divide-y divide-dark-border/60">
                       {connAccounts.length === 0 ? (
@@ -413,7 +456,7 @@ export function ConnectionsView({
           if (pendingConfirm.type === 'remove') {
             void onRemoveConnection(pendingConfirm.key);
           } else {
-            void Promise.resolve(onClearCredentials(pendingConfirm.key)).then(() => setEditingCredKey(null));
+            void Promise.resolve(onClearCredentials(pendingConfirm.key)).then(() => closeCredentialsEditor());
           }
         }}
       />

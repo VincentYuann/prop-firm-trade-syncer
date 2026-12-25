@@ -133,6 +133,7 @@ export async function captureTokenWithPlaywright(options: {
   const context = await launchBrowserContext(options.sessionDir);
 
   let settled = false;
+  let autoLoginAttempted = false;
   const seenTokens = new Set<string>();
 
   const cleanup = async () => {
@@ -147,7 +148,10 @@ export async function captureTokenWithPlaywright(options: {
       if (settled) return;
       settled = true;
       void cleanup().finally(() => {
-        reject(new Error(`Login timed out after ${Math.round(timeoutMs / 1000)}s.`));
+        const hint = autoLoginAttempted
+          ? ' Auto-login ran with your saved credentials — double-check your username/password via the Auto button on this connection (or check for 2FA/captcha).'
+          : '';
+        reject(new Error(`Login timed out after ${Math.round(timeoutMs / 1000)}s.${hint}`));
       });
     }, timeoutMs);
 
@@ -273,6 +277,10 @@ export async function captureTokenWithPlaywright(options: {
       let clickedLogin = false;
       let clickedSim = false;
       let filledCredentials = false;
+      let autoLoginClickedAt: number | null = null;
+
+      const INVALID_CREDS_RE =
+        /invalid\s+(user|username|email|password|credentials|login)|incorrect\s+(user|username|email|password|credentials)|wrong\s+(user|username|password)|authentication\s+failed|login\s+failed|unable\s+to\s+(log\s*in|sign\s*in)|bad\s+credentials/i;
 
       const autoAdvanceTimer = setInterval(async () => {
         if (settled) {
@@ -292,6 +300,41 @@ export async function captureTokenWithPlaywright(options: {
               await simBtn.click().catch(() => {
                 clickedSim = false;
               });
+              return;
+            }
+          }
+
+          if (clickedLogin && autoLoginClickedAt && Date.now() - autoLoginClickedAt > 1500) {
+            const authErrorText = await page
+              .evaluate(() => {
+                const selectors = [
+                  '[role="alert"]',
+                  '.alert',
+                  '.error',
+                  '[class*="error" i]',
+                  '[class*="alert" i]',
+                ];
+                const texts: string[] = [];
+                for (const sel of selectors) {
+                  for (const el of document.querySelectorAll(sel)) {
+                    const htmlEl = el as HTMLElement;
+                    if (htmlEl.offsetParent === null) continue;
+                    const t = htmlEl.innerText?.trim();
+                    if (t && t.length < 300) texts.push(t);
+                  }
+                }
+                return texts;
+              })
+              .catch(() => [] as string[]);
+
+            const matched = authErrorText.find((t) => INVALID_CREDS_RE.test(t));
+            if (matched) {
+              console.warn('[auth] Auto-login rejected by Tradovate:', matched);
+              finishErr(
+                new Error(
+                  `Auto-login failed: saved username or password was rejected ("${matched}"). Click Auto on this connection to update or clear your saved credentials.`,
+                ),
+              );
               return;
             }
           }
@@ -327,9 +370,13 @@ export async function captureTokenWithPlaywright(options: {
                 });
                 if (autofilled) {
                   clickedLogin = true;
+                  autoLoginAttempted = true;
+                  autoLoginClickedAt = Date.now();
                   console.log('[auth] Auto-clicking "Login" (saved credentials filled)...');
                   await loginBtn.click().catch(() => {
                     clickedLogin = false;
+                    autoLoginAttempted = false;
+                    autoLoginClickedAt = null;
                   });
                 }
               }
