@@ -296,10 +296,11 @@ export async function captureTokenWithPlaywright(options: {
             }
           }
 
-          if (!clickedLogin) {
+          const hasSavedCredentials = Boolean(options.credentials?.username && options.credentials?.password);
+          if (!clickedLogin && hasSavedCredentials) {
             const loginBtn = page.getByRole('button', { name: /^(log\s*in|sign\s*in)$/i }).first();
             if (await loginBtn.isVisible().catch(() => false)) {
-              if (options.credentials?.username && options.credentials?.password && !filledCredentials) {
+              if (!filledCredentials) {
                 const userInput = page
                   .locator('input[type="text"], input[type="email"], input[name*="user" i], input[name*="name" i]')
                   .first();
@@ -307,28 +308,30 @@ export async function captureTokenWithPlaywright(options: {
                 if ((await userInput.isVisible().catch(() => false)) && (await pwdInput.isVisible().catch(() => false))) {
                   filledCredentials = true;
                   console.log('[auth] Auto-filling saved Tradovate credentials...');
-                  await userInput.fill(options.credentials.username).catch(() => {
+                  await userInput.fill(options.credentials!.username).catch(() => {
                     filledCredentials = false;
                   });
-                  await pwdInput.fill(options.credentials.password).catch(() => {
+                  await pwdInput.fill(options.credentials!.password).catch(() => {
                     filledCredentials = false;
                   });
                 }
               }
 
-              const autofilled = await page.evaluate(() => {
-                const pwd = document.querySelector('input[type="password"]') as HTMLInputElement | null;
-                const user = document.querySelector(
-                  'input[type="text"], input[type="email"], input[name*="user" i], input[name*="name" i]',
-                ) as HTMLInputElement | null;
-                return Boolean(pwd?.value?.trim() && user?.value?.trim());
-              });
-              if (autofilled) {
-                clickedLogin = true;
-                console.log('[auth] Auto-clicking "Login" (credentials detected)...');
-                await loginBtn.click().catch(() => {
-                  clickedLogin = false;
+              if (filledCredentials) {
+                const autofilled = await page.evaluate(() => {
+                  const pwd = document.querySelector('input[type="password"]') as HTMLInputElement | null;
+                  const user = document.querySelector(
+                    'input[type="text"], input[type="email"], input[name*="user" i], input[name*="name" i]',
+                  ) as HTMLInputElement | null;
+                  return Boolean(pwd?.value?.trim() && user?.value?.trim());
                 });
+                if (autofilled) {
+                  clickedLogin = true;
+                  console.log('[auth] Auto-clicking "Login" (saved credentials filled)...');
+                  await loginBtn.click().catch(() => {
+                    clickedLogin = false;
+                  });
+                }
               }
             }
           }
