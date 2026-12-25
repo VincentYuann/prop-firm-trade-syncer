@@ -10,7 +10,7 @@ Local Master → Follower trade copier and risk cockpit for Tradovate accounts (
 ```bash
 npm start
 ```
-Then open `http://localhost:5173`, go to **Connections → Connect Tradovate**, sign in once in the Chrome/Edge window, and switch to **Cockpit**.
+Then open `http://localhost:5173`, go to **Connections → Add Connection**, sign in once in the Chrome/Edge window, and switch to **Cockpit**.
 
 ### Windows Double-Click Launcher
 Double-click **`start.bat`** *(Windows only)* in the project folder. It installs dependencies if needed, starts the backend + UI, and opens `http://localhost:5173`.

@@ -16,7 +16,7 @@ Solo futures trader using Tradovate (including prop-firm-hosted Tradovate accoun
 
 ## Product Purpose
 
-Provide a live-feeling control cockpit for Master → Follower trade copying and Tradovate-native personal risk lockouts, using only data and controls that Tradovate's API actually exposes (balances, realized/unrealized P&L, positions, working orders, `userAccountRiskParameter` / `userAccountAutoLiqs`, and WebSocket/token health) without fabricating prop-firm-portal-only metrics.
+Provide a live-feeling control cockpit for Master → Follower trade copying and Tradovate-native personal risk lockouts, using only data and controls that Tradovate's API actually exposes (balances, realized P&L, positions, working orders, `userAccountRiskParameter` / `userAccountAutoLiqs`, and WebSocket/token health) without fabricating prop-firm-portal-only metrics.
 
 ## Positioning
 
