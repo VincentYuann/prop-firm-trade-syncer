@@ -33,6 +33,16 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName "TradeSync Morning Launch" -Action $action -Trigger @($weekly, $logon) -Settings $settings -Force
 ```
 
+## Safety & Reliability
+This tool is built to protect against the most common trade-copier failure modes (especially leftover orders after disconnects or exits):
+
+- **No leftover orders:** Every copied order is tagged and saved locally so if the app restarts or reconnects, it can recognize and cancel any follower orders left behind after your main account exits.
+- **Flat-account safety net:** If your main account is flat but a follower account is still holding contracts (from a manual close, partial fill, or ratio mismatch), the failsafe automatically closes the stray position and cancels leftover orders.
+- **No accidental direction flips:** Closing orders are capped to the follower's actual open size so exiting your main account never flips a follower into the opposite direction.
+- **Consistent small-multiplier handling:** Market and Limit/Stop orders follow the same rounding rule, so very small multipliers (like `0.25x` on a 1-contract trade) consistently skip instead of sneaking in a 1-contract order.
+- **Clear error reporting:** Rejections from Tradovate (such as exceeding a firm's size limit or trading while locked) are surfaced with Tradovate's exact message rather than failing silently.
+- **Safe offline testing & honest limits:** Automated tests run completely offline against a fake simulated broker — they never touch a real or prop-firm account. While the code is checked against Tradovate's official API spec and unit-tested for known failure modes, no mock test can guarantee 100% live broker behavior. Always double-check positions directly in Tradovate after trading or network drops.
+
 ## Dev & Test Commands
 - `npm test` — Run unit tests (`vitest`)
 - `npm run build` — Typecheck and build client bundle
