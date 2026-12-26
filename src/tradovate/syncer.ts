@@ -57,6 +57,14 @@ function assertOrderSuccess(endpoint: string, res: OrderCommandResult | undefine
   }
 }
 
+export interface SyncerEvent {
+  level: 'warn' | 'error';
+  code: 'order_skipped_qty' | 'order_error';
+  followerAccountName: string;
+  masterOrderId?: number;
+  message: string;
+}
+
 export interface SyncerConfig {
   masterAccountId: number;
   masterAccountName: string;
@@ -66,6 +74,7 @@ export interface SyncerConfig {
   failsafe?: boolean;
   failsafeDelayMs?: number;
   persistence?: SyncerPersistence;
+  onEvent?: (event: SyncerEvent) => void;
 }
 
 interface MirroredOrderState {
@@ -420,10 +429,15 @@ export class TradeSyncer {
     const next = prev
       .then(() => this.processMasterOrder(masterOrderId, enqueuedAt))
       .catch((err) => {
-        console.error(
-          `[sync] Error processing master order ${masterOrderId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[sync] Error processing master order ${masterOrderId}:`, msg);
+        this.config.onEvent?.({
+          level: 'error',
+          code: 'order_error',
+          followerAccountName: this.config.followerAccountName,
+          masterOrderId,
+          message: `${this.config.followerAccountName} order ${masterOrderId} failed: ${msg}`,
+        });
       });
     this.orderQueues.set(masterOrderId, next);
   }
@@ -487,6 +501,24 @@ export class TradeSyncer {
 
     if (orderType === 'Market' || (!state.followerOrderId && ordStatus === 'Filled' && cumQty > 0)) {
       const targetFilled = Math.round(cumQty * this.ratio);
+      if (targetFilled <= 0 && state.filledCopiedQty === 0) {
+        log.info('order_skipped_qty', {
+          orderType,
+          action: order.action,
+          qty: cumQty,
+          ratio: this.ratio,
+          symbol,
+          follower: this.config.followerAccountName,
+        });
+        this.config.onEvent?.({
+          level: 'warn',
+          code: 'order_skipped_qty',
+          followerAccountName: this.config.followerAccountName,
+          masterOrderId,
+          message: `Skipped ${orderType} ${order.action} ${cumQty} ${symbol} on ${this.config.followerAccountName} (ratio ${this.ratio}x rounds to 0 contracts).`,
+        });
+        return;
+      }
       const rawDelta = targetFilled - state.filledCopiedQty;
       if (rawDelta <= 0) return;
 
@@ -521,7 +553,29 @@ export class TradeSyncer {
 
     if (ACTIVE_ORDER_STATUSES.has(ordStatus)) {
       if (!orderQty || orderQty <= 0) return;
-      const targetQty = Math.max(1, Math.round(orderQty * this.ratio));
+      const targetQty = Math.round(orderQty * this.ratio);
+      if (targetQty <= 0) {
+        if (state.followerOrderId && !state.canceled) {
+          await this.cancelFollowerOrder(state, receivedAt);
+          return;
+        }
+        log.info('order_skipped_qty', {
+          orderType,
+          action: order.action,
+          qty: orderQty,
+          ratio: this.ratio,
+          symbol,
+          follower: this.config.followerAccountName,
+        });
+        this.config.onEvent?.({
+          level: 'warn',
+          code: 'order_skipped_qty',
+          followerAccountName: this.config.followerAccountName,
+          masterOrderId,
+          message: `Skipped ${orderType} ${order.action} ${orderQty} ${symbol} on ${this.config.followerAccountName} (ratio ${this.ratio}x rounds to 0 contracts).`,
+        });
+        return;
+      }
 
       if (!state.followerOrderId) {
         await this.placeFollowerOrder(

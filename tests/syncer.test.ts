@@ -739,4 +739,84 @@ describe('TradeSyncer (Design A)', () => {
 
     syncer.stop();
   });
+
+  it('consistently skips 1-lot Market and Limit orders when fractional ratio rounds to 0 and emits order_skipped_qty', async () => {
+    const client = new MockTradovateClient();
+    const events: Array<{ code: string; level: string }> = [];
+    const syncer = new TradeSyncer(client, {
+      masterAccountId: 100,
+      masterAccountName: 'MASTER-01',
+      followerAccountId: 200,
+      followerAccountName: 'FOLLOWER-01',
+      ratio: 0.25,
+      onEvent: (ev) => events.push({ code: ev.code, level: ev.level }),
+    });
+
+    client.emit('sync', { contracts: [{ id: 555, name: 'MNQH7' }], orders: [], positions: [] });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'orderVersion',
+      entity: { id: 1, orderId: 201, orderQty: 1, orderType: 'Limit', price: 21500, timeInForce: 'Day' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: { id: 201, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'orderVersion',
+      entity: { id: 2, orderId: 202, orderQty: 1, orderType: 'Market', timeInForce: 'Day' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: { id: 202, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Filled', cumQty: 1 },
+    });
+    await flush();
+
+    expect(client.sent).toEqual([]);
+    expect(events).toEqual([
+      { code: 'order_skipped_qty', level: 'warn' },
+      { code: 'order_skipped_qty', level: 'warn' },
+    ]);
+
+    syncer.stop();
+  });
+
+  it('emits order_error with Tradovate failureReason when order/placeorder is rejected for size limit', async () => {
+    const client = new MockTradovateClient();
+    const events: Array<{ code: string; message: string }> = [];
+    client.nextResponses.set('order/placeorder', {
+      failureReason: 'MaxPosLimitReached',
+      failureText: 'Position limit exceeded',
+    });
+    const syncer = new TradeSyncer(client, {
+      masterAccountId: 100,
+      masterAccountName: 'MASTER-01',
+      followerAccountId: 200,
+      followerAccountName: 'FOLLOWER-01',
+      ratio: 10,
+      onEvent: (ev) => events.push({ code: ev.code, message: ev.message }),
+    });
+
+    client.emit('sync', { contracts: [{ id: 555, name: 'MNQH7' }], orders: [], positions: [] });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'orderVersion',
+      entity: { id: 1, orderId: 203, orderQty: 5, orderType: 'Market', timeInForce: 'Day' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: { id: 203, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Filled', cumQty: 5 },
+    });
+    await flush();
+
+    expect(events.length).toBe(1);
+    expect(events[0].code).toBe('order_error');
+    expect(events[0].message).toContain('Position limit exceeded');
+
+    syncer.stop();
+  });
 });

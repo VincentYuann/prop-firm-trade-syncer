@@ -365,6 +365,10 @@ function rebuildSyncers(): void {
         ratio: settings.ratio,
         failsafe: uiConfig.failsafe,
         persistence: syncerStore,
+        onEvent: (ev) => {
+          pushLog(`[sync:${ev.level}] ${ev.message}`);
+          broadcastState();
+        },
       }),
     );
   }
