@@ -118,6 +118,7 @@ export interface TradovateOrder {
   stopPrice?: number;
   timeInForce?: TimeInForce;
   clOrdId?: string;
+  parentId?: number;
   text?: string;
   timestamp?: string;
 }

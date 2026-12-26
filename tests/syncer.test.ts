@@ -819,4 +819,120 @@ describe('TradeSyncer (Design A)', () => {
 
     syncer.stop();
   });
+
+  it('does not blindly resend after placeorder timeout and reconciles by clOrdId tag', async () => {
+    const client = new MockTradovateClient();
+    const events: Array<{ code: string; message: string }> = [];
+    const origRequest = client.request.bind(client);
+    client.request = async <T = Record<string, unknown>>(endpoint: string, body: unknown = {}): Promise<T> => {
+      if (endpoint === 'order/placeorder') {
+        client.sent.push({ endpoint, body: body as Record<string, unknown> });
+        throw new Error('Request timed out');
+      }
+      return origRequest<T>(endpoint, body);
+    };
+
+    const syncer = new TradeSyncer(client, {
+      masterAccountId: 100,
+      masterAccountName: 'MASTER-01',
+      followerAccountId: 200,
+      followerAccountName: 'FOLLOWER-01',
+      ratio: 1,
+      onEvent: (ev) => events.push({ code: ev.code, message: ev.message }),
+    });
+
+    client.emit('sync', { contracts: [{ id: 555, name: 'MNQH7' }], orders: [], positions: [] });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'orderVersion',
+      entity: { id: 1, orderId: 401, orderQty: 1, orderType: 'Limit', price: 21000, timeInForce: 'Day' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: { id: 401, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working' },
+    });
+    await flush();
+
+    expect(events.some((e) => e.code === 'order_uncertain')).toBe(true);
+    expect(client.sent.filter((s) => s.endpoint === 'order/placeorder').length).toBe(1);
+
+    // Follow-up master update must NOT resend a second order/placeorder
+    client.emit('props', {
+      eventType: 'Updated',
+      entityType: 'order',
+      entity: { id: 401, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Working' },
+    });
+    await flush();
+    expect(client.sent.filter((s) => s.endpoint === 'order/placeorder').length).toBe(1);
+
+    // When Tradovate later reports the follower order with matching clOrdId, reconcile cleanly
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: {
+        id: 9401,
+        accountId: 200,
+        contractId: 555,
+        action: 'Buy',
+        ordStatus: 'Working',
+        clOrdId: 'tradesync:401',
+      },
+    });
+    await flush();
+    expect(syncer.getMirroredState(401)?.followerOrderId).toBe(9401);
+
+    syncer.stop();
+  });
+
+  it('skips child TP/SL orders when parent entry was rejected on follower', async () => {
+    const client = new MockTradovateClient();
+    const events: Array<{ code: string; message: string }> = [];
+    client.nextResponses.set('order/placeorder', {
+      failureReason: 'MaxPosLimitReached',
+      failureText: 'Position limit exceeded',
+    });
+
+    const syncer = new TradeSyncer(client, {
+      masterAccountId: 100,
+      masterAccountName: 'MASTER-01',
+      followerAccountId: 200,
+      followerAccountName: 'FOLLOWER-01',
+      ratio: 1,
+      onEvent: (ev) => events.push({ code: ev.code, message: ev.message }),
+    });
+
+    client.emit('sync', { contracts: [{ id: 555, name: 'MNQH7' }], orders: [], positions: [] });
+    // Parent entry #500 fills on master, gets rejected on follower
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'orderVersion',
+      entity: { id: 1, orderId: 500, orderQty: 2, orderType: 'Market', timeInForce: 'Day' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: { id: 500, accountId: 100, contractId: 555, action: 'Buy', ordStatus: 'Filled', cumQty: 2 },
+    });
+    await flush();
+
+    // Child SL #501 with parentId: 500 activates on master -> must be skipped on follower
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'orderVersion',
+      entity: { id: 2, orderId: 501, orderQty: 2, orderType: 'Stop', stopPrice: 20950, timeInForce: 'GTC' },
+    });
+    client.emit('props', {
+      eventType: 'Created',
+      entityType: 'order',
+      entity: { id: 501, accountId: 100, contractId: 555, action: 'Sell', ordStatus: 'Working', parentId: 500 },
+    });
+    await flush();
+
+    // Only the rejected parent entry should have been attempted
+    expect(client.sent.filter((s) => s.endpoint === 'order/placeorder').length).toBe(1);
+    expect(events.some((e) => e.code === 'order_skipped_orphan')).toBe(true);
+
+    syncer.stop();
+  });
 });

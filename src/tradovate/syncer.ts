@@ -59,7 +59,7 @@ function assertOrderSuccess(endpoint: string, res: OrderCommandResult | undefine
 
 export interface SyncerEvent {
   level: 'warn' | 'error';
-  code: 'order_skipped_qty' | 'order_error';
+  code: 'order_skipped_qty' | 'order_skipped_orphan' | 'order_uncertain' | 'order_error';
   followerAccountName: string;
   masterOrderId?: number;
   message: string;
@@ -83,6 +83,7 @@ interface MirroredOrderState {
   followerOrderId?: number;
   filledCopiedQty: number;
   canceled: boolean;
+  uncertain?: boolean;
   lastSent?: {
     orderQty: number;
     orderType: OrderType;
@@ -251,9 +252,23 @@ export class TradeSyncer {
   }
 
   private reconcileAfterSnapshot(): void {
+    // 0. Reconcile any uncertain orders by matching clOrdId/text tag before re-evaluating
+    for (const fOrder of this.followerOrders.values()) {
+      const tag = fOrder.clOrdId ?? this.orderVersions.get(fOrder.id)?.text ?? fOrder.text;
+      const masterId = parseCopierMasterId(tag);
+      if (masterId === null) continue;
+      const state = this.mirrored.get(masterId);
+      if (state && !state.followerOrderId) {
+        state.followerOrderId = fOrder.id;
+        state.uncertain = false;
+        this.persistState(state);
+        log.info('order_reconciled_by_tag', { masterOrderId: masterId, followerOrderId: fOrder.id });
+      }
+    }
+
     // 1. Re-evaluate hydrated master orders that are present in the snapshot
     for (const [masterOrderId, state] of this.mirrored) {
-      if (state.canceled) continue;
+      if (state.canceled || state.uncertain) continue;
       if (this.orders.has(masterOrderId)) {
         this.enqueueOrder(masterOrderId);
       }
@@ -364,6 +379,17 @@ export class TradeSyncer {
             this.followerOrders.delete(incoming.id);
           } else {
             this.followerOrders.set(incoming.id, merged);
+            const tag = merged.clOrdId ?? this.orderVersions.get(merged.id)?.text ?? merged.text;
+            const masterId = parseCopierMasterId(tag);
+            if (masterId !== null) {
+              const state = this.mirrored.get(masterId);
+              if (state && (!state.followerOrderId || state.uncertain)) {
+                state.followerOrderId = merged.id;
+                state.uncertain = false;
+                this.persistState(state);
+                log.info('order_reconciled_by_tag', { masterOrderId: masterId, followerOrderId: merged.id });
+              }
+            }
           }
           return;
         }
@@ -535,6 +561,11 @@ export class TradeSyncer {
         return;
       }
 
+      if (state.uncertain) {
+        log.warn('skip_uncertain_order', { masterOrderId, follower: this.config.followerAccountName });
+        return;
+      }
+
       await this.placeFollowerOrder(
         state,
         {
@@ -578,6 +609,30 @@ export class TradeSyncer {
       }
 
       if (!state.followerOrderId) {
+        if (state.uncertain) {
+          log.warn('skip_uncertain_order', { masterOrderId, follower: this.config.followerAccountName });
+          return;
+        }
+        // Skip child TP/SL orders whose parent entry was rejected/failed/skipped on Follower
+        if (typeof order.parentId === 'number' && order.parentId > 0) {
+          const parentState = this.mirrored.get(order.parentId);
+          if (parentState && !parentState.followerOrderId && !parentState.uncertain) {
+            log.warn('order_skipped_orphan', {
+              masterOrderId,
+              parentId: order.parentId,
+              symbol,
+              follower: this.config.followerAccountName,
+            });
+            this.config.onEvent?.({
+              level: 'warn',
+              code: 'order_skipped_orphan',
+              followerAccountName: this.config.followerAccountName,
+              masterOrderId,
+              message: `Skipped ${orderType} ${order.action} ${targetQty} ${symbol} on ${this.config.followerAccountName}: parent entry #${order.parentId} was not copied.`,
+            });
+            return;
+          }
+        }
         await this.placeFollowerOrder(
           state,
           {
@@ -687,10 +742,30 @@ export class TradeSyncer {
 
     const sendStartedAt = performance.now();
 
-    const res = await this.client.request<{ orderId?: number; failureReason?: string; failureText?: string }>(
-      'order/placeorder',
-      payload,
-    );
+    let res: { orderId?: number; failureReason?: string; failureText?: string };
+    try {
+      res = await this.client.request<{ orderId?: number; failureReason?: string; failureText?: string }>(
+        'order/placeorder',
+        payload,
+      );
+    } catch (err) {
+      // Transport timeout / disconnect: do NOT blindly resend to avoid duplicate fills.
+      state.uncertain = true;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      log.warn('order_uncertain', {
+        masterOrderId: state.masterOrderId,
+        follower: this.config.followerAccountName,
+        error: errMsg,
+      });
+      this.config.onEvent?.({
+        level: 'error',
+        code: 'order_uncertain',
+        followerAccountName: this.config.followerAccountName,
+        masterOrderId: state.masterOrderId,
+        message: `Uncertain result for ${params.orderType} ${params.action} ${params.orderQty} ${params.symbol} on ${this.config.followerAccountName} (${errMsg}). Not resending automatically to avoid duplicate orders — check Tradovate.`,
+      });
+      throw err;
+    }
     const doneAt = performance.now();
     const detectMs = Math.round(sendStartedAt - receivedAt);
     const wsRttMs = Math.round(doneAt - sendStartedAt);
