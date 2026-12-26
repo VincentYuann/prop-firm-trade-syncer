@@ -75,3 +75,14 @@ description: >-
 - **`AccountRiskStatus` & `UserAccountAutoLiq`:** Neither schema has an `accountId` field—their **`id`** field IS the account ID (`entity.accountId ?? entity.id`).
 - **`POST /user/accountlockoutstatus`:** Returns `{ statuses: [{ accountId, locked, endTime }] }` (`endTime`, not `expirationTime` or `lockedUntil`).
 - **`/auth/renewaccesstoken`:** Call with `GET` and fall back to `POST` on HTTP `405`; returns `{ accessToken, expirationTime, errorText }`.
+
+---
+
+## 6. Sizing Limits, Pre-Trade Checks & P&L Scope (`openapi.json` + `api.tradovate.com`)
+- **Pre-trade dry-run:** `POST /order/dryrun` (`DryRun` → `DryRunResponse`) evaluates up to 4 orders and returns `rejectReason`, `comment`, `errorText`, `fees`, and `details` (`RiskEvaluationDetails`: `initialMarginReq`, `totalCashRequired`, `excess`, `hypoLongPos`, `hypoShortPos`, etc.).
+- **Account sizing limits:**
+  - `GET /userAccountPositionLimit/deps?masterid=<accountId>` (`UserAccountPositionLimit`: `longLimit`, `shortLimit`, `exposedLimit`, `fungibleExposedLimit`, `active`, `totalBy`).
+  - `GET /userAccountRiskParameter/deps?masterid=<userAccountPositionLimitId>` (`UserAccountRiskParameter`: `maxOpeningOrderQty`, `maxClosingOrderQty`, `hardLimit`, `marginPercentage`, `marginDollarValue`, `minTradeDurationSeconds`).
+  - **Non-existent endpoints:** `order/checkmargin` and `productRiskParameter` do **not** exist in Tradovate's spec.
+- **Official `PlaceOrderResult.failureReason` limit/risk enums:** `MaxOrderQtyLimitReached`, `MaxOrderQtyIsNotSpecified`, `MaxPosLimitReached`, `MaxTotalPosLimitReached`, `MaxPosLimitMisconfigured`, `LiquidationOnly`, `LiquidationOnlyBeforeExpiration`, `TradingLocked`, `AccountClosed`, `RiskCheckTimeout`, `MinTradeDurationNotElapsed`. There is **no** distinct `InsufficientMargin` enum value (margin failures surface via `DryRunResponse.details` and `failureText`).
+- **`CashBalance` P&L scope:** Fields are `id`, `accountId`, `timestamp`, `tradeDate`, `currencyId`, `amount`, `realizedPnL`, `weekRealizedPnL`, `amountSOD`. Neither `CashBalance` nor `Position` exposes an `unrealizedPnL` field.
