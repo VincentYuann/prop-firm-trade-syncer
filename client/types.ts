@@ -95,6 +95,31 @@ export interface AppState {
   failsafe: boolean;
   risk: RiskConfig;
   logs: Array<{ time: string; message: string }>;
+  alerts: SyncAlert[];
+}
+
+export interface SyncAlert {
+  id: string;
+  time: string;
+  level: 'warn' | 'error';
+  title: string;
+  message: string;
+  accountName?: string;
+}
+
+export interface AccountSizingLimit {
+  active: boolean;
+  totalBy?: string;
+  longLimit?: number | null;
+  shortLimit?: number | null;
+  exposedLimit?: number | null;
+  maxOpeningOrderQty?: number | null;
+  maxClosingOrderQty?: number | null;
+}
+
+export interface AccountSizingLimitsResponse {
+  accountId: number;
+  limits: AccountSizingLimit[];
 }
 
 export interface CalendarItem {

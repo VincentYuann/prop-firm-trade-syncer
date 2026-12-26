@@ -41,6 +41,8 @@ This tool is built to protect against the most common trade-copier failure modes
 - **No accidental direction flips:** Closing orders are capped to the follower's actual open size so exiting your main account never flips a follower into the opposite direction.
 - **Consistent small-multiplier handling:** Market and Limit/Stop orders follow the same rounding rule, so very small multipliers (like `0.25x` on a 1-contract trade) consistently skip instead of sneaking in a 1-contract order.
 - **Clear error reporting:** Rejections from Tradovate (such as exceeding a firm's size limit or trading while locked) are surfaced with Tradovate's exact message rather than failing silently.
+- **Desktop alerts & Cockpit banner:** Click **Enable Alerts** in Cockpit to receive Windows/macOS pop-up notifications for warnings and errors (skipped trades, order rejections, expired sessions) even while trading on TradingView. Alerts also stay pinned inside Cockpit until dismissed.
+- **Ratio limit heads-up:** When you adjust a follower's multiplier, TradeSync checks Tradovate's real account limits (`userAccountPositionLimit` / `userAccountRiskParameter`, nothing hardcoded) and warns right away if the ratio looks too large or rounds 1-lot orders down to `0`.
 - **Safe offline testing & honest limits:** Automated tests run completely offline against a fake simulated broker — they never touch a real or prop-firm account. While the code is checked against Tradovate's official API spec and unit-tested for known failure modes, no mock test can guarantee 100% live broker behavior. Always double-check positions directly in Tradovate after trading or network drops.
 
 ## Dev & Test Commands

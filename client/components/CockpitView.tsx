@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppState } from '../types';
+import type { AccountSizingLimitsResponse, AppState } from '../types';
 import { fmtUsd as formatUsd, maskAccountName } from '../utils/format';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/Popover';
@@ -20,6 +20,8 @@ interface CockpitViewProps {
   onFlattenAccount: (accountId: number) => Promise<boolean> | void;
   onFlattenAll: () => Promise<boolean> | void;
   onSaveNickname: (accountId: number, nickname: string) => Promise<boolean> | void;
+  onDismissAlert: (id?: string) => Promise<boolean> | void;
+  onCheckAccountLimits: (accountId: number) => Promise<AccountSizingLimitsResponse | null>;
   onNavigateConnections: () => void;
 }
 
@@ -130,10 +132,77 @@ export function CockpitView({
   onFlattenAccount,
   onFlattenAll,
   onSaveNickname,
+  onDismissAlert,
+  onCheckAccountLimits,
   onNavigateConnections,
 }: CockpitViewProps) {
   const [privacyMode, setPrivacyMode] = useState(false);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('All');
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  );
+  const [ratioWarnings, setRatioWarnings] = useState<Record<number, string>>({});
+
+  const requestDesktopAlerts = async () => {
+    if (typeof Notification === 'undefined') return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+    } catch {
+      setNotifPermission(Notification.permission);
+    }
+  };
+
+  const handleRatioChange = async (accountId: number, nextRatio: number): Promise<boolean> => {
+    const ok = await onChangeRatio(accountId, nextRatio);
+    if (ok === false) return false;
+    if (nextRatio < 0.5) {
+      setRatioWarnings((prev) => ({
+        ...prev,
+        [accountId]: `Ratio ${nextRatio}× rounds 1-lot orders to 0 (they will be skipped).`,
+      }));
+      return true;
+    }
+    const resp = await onCheckAccountLimits(accountId);
+    if (!resp || resp.limits.length === 0) {
+      setRatioWarnings((prev) => {
+        const next = { ...prev };
+        delete next[accountId];
+        return next;
+      });
+      return true;
+    }
+    const activeLimits = resp.limits.filter((l) => l.active);
+    const checks = activeLimits.length > 0 ? activeLimits : resp.limits;
+    let smallestLimit: number | null = null;
+    let limitLabel = '';
+    for (const lim of checks) {
+      for (const [val, label] of [
+        [lim.maxOpeningOrderQty, 'max opening qty'],
+        [lim.longLimit, 'long limit'],
+        [lim.shortLimit, 'short limit'],
+        [lim.exposedLimit, 'exposed limit'],
+      ] as const) {
+        if (typeof val === 'number' && val > 0 && (smallestLimit === null || val < smallestLimit)) {
+          smallestLimit = val;
+          limitLabel = label;
+        }
+      }
+    }
+    if (smallestLimit !== null && nextRatio > smallestLimit) {
+      setRatioWarnings((prev) => ({
+        ...prev,
+        [accountId]: `Ratio ${nextRatio}× exceeds Tradovate's ${limitLabel} (${smallestLimit}) on this account — even a 1-lot master order would be rejected.`,
+      }));
+    } else {
+      setRatioWarnings((prev) => {
+        const next = { ...prev };
+        delete next[accountId];
+        return next;
+      });
+    }
+    return true;
+  };
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [newGroupName, setNewGroupName] = useState('');
@@ -349,6 +418,34 @@ export function CockpitView({
           </button>
           <button
             type="button"
+            onClick={() => void requestDesktopAlerts()}
+            disabled={notifPermission === 'unsupported' || notifPermission === 'denied'}
+            title={
+              notifPermission === 'granted'
+                ? 'Desktop pop-up alerts are enabled for warnings and errors'
+                : notifPermission === 'denied'
+                  ? 'Desktop notifications are blocked in your browser settings'
+                  : 'Enable Windows/macOS pop-up alerts while trading on TradingView'
+            }
+            className={`inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded border text-[12px] font-semibold cursor-pointer disabled:opacity-50 ${
+              notifPermission === 'granted'
+                ? 'bg-profit-bg/30 border-profit/40 text-profit'
+                : 'bg-dark-surface border-dark-border hover:bg-dark-surface-high text-dark-on-surface'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+              {notifPermission === 'granted' ? 'notifications_active' : 'notifications'}
+            </span>
+            <span>
+              {notifPermission === 'granted'
+                ? 'Alerts On'
+                : notifPermission === 'denied'
+                  ? 'Alerts Blocked'
+                  : 'Enable Alerts'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setPrivacyMode((p) => !p)}
             aria-label="Toggle account ID privacy"
             title="Toggle account ID privacy"
@@ -366,6 +463,51 @@ export function CockpitView({
           <span className="text-[12px] font-semibold">
             {state.risk.lockReason || 'Session locked — trade copying paused.'}
           </span>
+        </div>
+      )}
+
+      {state.alerts && state.alerts.length > 0 && (
+        <div className="px-6 py-2 bg-dark-bg border-b border-dark-border flex flex-col gap-1.5" role="status" aria-live="polite">
+          {state.alerts.slice(0, 3).map((alert) => (
+            <div
+              key={alert.id}
+              className={`px-3 py-2 rounded-md border flex items-start justify-between gap-3 text-[12px] ${
+                alert.level === 'error'
+                  ? 'bg-flatten-red/15 border-flatten-red/40 text-loss'
+                  : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+              }`}
+            >
+              <div className="min-w-0 flex items-start gap-2">
+                <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5" aria-hidden="true">
+                  {alert.level === 'error' ? 'error' : 'warning'}
+                </span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-dark-on-surface">
+                    {alert.title} <span className="font-mono text-[11px] font-normal text-dark-on-muted">{alert.time}</span>
+                  </div>
+                  <div className="break-words">{alert.message}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onDismissAlert(alert.id)}
+                className="px-2 py-0.5 rounded border border-dark-border bg-dark-surface text-dark-on-surface text-[11px] font-semibold hover:bg-dark-surface-high shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
+          {state.alerts.length > 1 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void onDismissAlert()}
+                className="text-[11px] font-semibold text-dark-on-muted hover:text-dark-on-surface cursor-pointer"
+              >
+                Dismiss all ({state.alerts.length})
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -545,11 +687,18 @@ export function CockpitView({
                       {isLeader ? (
                         <span className="inline-block pl-2 font-mono text-[12px] text-dark-on-muted">1x</span>
                       ) : (
-                        <RatioCombobox
-                          accountName={acc.name}
-                          value={followerCfg.ratio}
-                          onChange={(nextRatio) => onChangeRatio(acc.id, nextRatio)}
-                        />
+                        <div className="flex flex-col gap-1">
+                          <RatioCombobox
+                            accountName={acc.name}
+                            value={followerCfg.ratio}
+                            onChange={(nextRatio) => handleRatioChange(acc.id, nextRatio)}
+                          />
+                          {ratioWarnings[acc.id] && (
+                            <span className="text-[11px] text-amber-300 leading-tight max-w-[210px]">
+                              {ratioWarnings[acc.id]}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
 

@@ -182,6 +182,46 @@ const riskStatusMap = new Map<number, TradovateRiskStatus>();
 const lockoutStatusMap = new Map<number, AccountLockoutStatus>();
 const eventLogs: Array<{ time: string; message: string }> = [];
 
+interface SyncAlert {
+  id: string;
+  time: string;
+  level: 'warn' | 'error';
+  title: string;
+  message: string;
+  accountName?: string;
+}
+
+const syncAlerts: SyncAlert[] = [];
+let alertSeq = 0;
+
+function pushAlert(
+  level: 'warn' | 'error',
+  title: string,
+  message: string,
+  accountName?: string,
+): void {
+  const time = new Date().toTimeString().slice(0, 8);
+  const alert: SyncAlert = {
+    id: `${Date.now()}-${++alertSeq}`,
+    time,
+    level,
+    title,
+    message,
+    accountName,
+  };
+  syncAlerts.unshift(alert);
+  if (syncAlerts.length > 20) syncAlerts.pop();
+  if (wss.clients.size > 0) {
+    const payload = JSON.stringify({ type: 'alert', data: alert });
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+  broadcastState();
+}
+
 let calendarCache: { fetchedAt: number; items: unknown[] } = { fetchedAt: 0, items: [] };
 
 const wss = new WebSocketServer({ noServer: true });
@@ -367,7 +407,14 @@ function rebuildSyncers(): void {
         persistence: syncerStore,
         onEvent: (ev) => {
           pushLog(`[sync:${ev.level}] ${ev.message}`);
-          broadcastState();
+          pushAlert(
+            ev.level,
+            ev.code === 'order_skipped_qty'
+              ? `TradeSync Warning · ${ev.followerAccountName}`
+              : `TradeSync Error · ${ev.followerAccountName}`,
+            ev.message,
+            ev.followerAccountName,
+          );
         },
       }),
     );
@@ -464,6 +511,7 @@ function buildStatePayload() {
     failsafe: uiConfig.failsafe,
     risk: uiConfig.risk,
     logs: eventLogs.slice(0, 40),
+    alerts: syncAlerts,
   };
 }
 
@@ -920,11 +968,19 @@ function createClientEntry(key: string, tokenFile: SavedTokenFile, initialError:
     entry.connected = false;
     entry.lastError = 'Access token expired. Click Refresh to reconnect.';
     pushLog(`[auth] Token expired (${formatConnectionLabel(key)}) — WebSocket paused.`);
+    const creds = savedCredentialsByKey[key];
+    const hasCreds = Boolean(creds?.username && creds?.password);
+    pushAlert(
+      hasCreds ? 'warn' : 'error',
+      `Tradovate Session Expired (${formatConnectionLabel(key)})`,
+      hasCreds
+        ? 'WebSocket paused. Attempting automatic re-login with saved credentials.'
+        : 'WebSocket paused. Open Connections and sign in again to resume copying.',
+    );
     broadcastState();
 
-    const creds = savedCredentialsByKey[key];
     const lastAttempt = lastAutoRefreshByKey.get(key) ?? 0;
-    if (creds?.username && creds?.password && Date.now() - lastAttempt > 120_000) {
+    if (hasCreds && Date.now() - lastAttempt > 120_000) {
       lastAutoRefreshByKey.set(key, Date.now());
       pushLog(`[auth] Auto-refreshing expired session (${formatConnectionLabel(key)}) using saved credentials...`);
       void connectRefreshSession(key);
@@ -1124,6 +1180,96 @@ const server = http.createServer(async (req, res) => {
       pathname = requestUrl.pathname;
     } catch {
       return sendJson(res, 400, { error: 'Invalid request URL' });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/alerts/dismiss') {
+      const body = await readJsonBody<{ id?: string }>(req);
+      if (body.id) {
+        const idx = syncAlerts.findIndex((a) => a.id === body.id);
+        if (idx !== -1) syncAlerts.splice(idx, 1);
+      } else {
+        syncAlerts.length = 0;
+      }
+      broadcastStateNow();
+      return sendJson(res, 200, buildStatePayload());
+    }
+
+    if (req.method === 'GET' && pathname === '/api/accounts/limits') {
+      const accountId = Number(requestUrl.searchParams.get('accountId'));
+      if (!isValidAccountId(accountId)) {
+        throw new HttpError(400, 'Valid accountId is required');
+      }
+      const key = accountConnectionKey.get(accountId);
+      const entry = key ? clientsByKey.get(key) : undefined;
+      if (!entry?.token.accessToken || !entry.token.restBaseUrl) {
+        throw new HttpError(400, `Account ${accountId} is not connected to Tradovate`);
+      }
+
+      const fetchLimitJson = async <T,>(endpoint: string): Promise<T | null> => {
+        try {
+          const r = await fetch(`${entry.token.restBaseUrl}${endpoint}`, {
+            headers: {
+              Authorization: `Bearer ${entry.token.accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          });
+          if (!r.ok) return null;
+          return (await r.json()) as T;
+        } catch {
+          return null;
+        }
+      };
+
+      const rawLimits = await fetchLimitJson<
+        Array<{
+          id?: number;
+          active?: boolean;
+          totalBy?: string;
+          longLimit?: number | null;
+          shortLimit?: number | null;
+          exposedLimit?: number | null;
+        }>
+      >(`/userAccountPositionLimit/deps?masterid=${accountId}`);
+
+      const limits = await Promise.all(
+        (Array.isArray(rawLimits) ? rawLimits : []).map(async (lim) => {
+          let maxOpeningOrderQty: number | null = null;
+          let maxClosingOrderQty: number | null = null;
+          if (typeof lim.id === 'number') {
+            const params = await fetchLimitJson<
+              Array<{ maxOpeningOrderQty?: number | null; maxClosingOrderQty?: number | null }>
+            >(`/userAccountRiskParameter/deps?masterid=${lim.id}`);
+            if (Array.isArray(params)) {
+              for (const p of params) {
+                if (typeof p.maxOpeningOrderQty === 'number') {
+                  maxOpeningOrderQty =
+                    maxOpeningOrderQty === null
+                      ? p.maxOpeningOrderQty
+                      : Math.min(maxOpeningOrderQty, p.maxOpeningOrderQty);
+                }
+                if (typeof p.maxClosingOrderQty === 'number') {
+                  maxClosingOrderQty =
+                    maxClosingOrderQty === null
+                      ? p.maxClosingOrderQty
+                      : Math.min(maxClosingOrderQty, p.maxClosingOrderQty);
+                }
+              }
+            }
+          }
+          return {
+            active: Boolean(lim.active),
+            totalBy: lim.totalBy,
+            longLimit: typeof lim.longLimit === 'number' ? lim.longLimit : null,
+            shortLimit: typeof lim.shortLimit === 'number' ? lim.shortLimit : null,
+            exposedLimit: typeof lim.exposedLimit === 'number' ? lim.exposedLimit : null,
+            maxOpeningOrderQty,
+            maxClosingOrderQty,
+          };
+        }),
+      );
+
+      return sendJson(res, 200, { accountId, limits });
     }
 
     if (req.method === 'GET' && pathname === '/api/state') {

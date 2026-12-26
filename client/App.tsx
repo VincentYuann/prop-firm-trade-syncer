@@ -37,6 +37,7 @@ const INITIAL_STATE: AppState = {
     lockReason: '',
   },
   logs: [],
+  alerts: [],
 };
 
 const TAB_LABELS: Record<NavTab, string> = {
@@ -122,16 +123,26 @@ export function App() {
         if (typeof evt.data !== 'string') return;
         try {
           const parsed: unknown = JSON.parse(evt.data);
-          if (
-            typeof parsed === 'object' &&
-            parsed !== null &&
-            'type' in parsed &&
-            'data' in parsed &&
-            parsed.type === 'state' &&
-            typeof parsed.data === 'object' &&
-            parsed.data !== null
-          ) {
-            setState(parsed.data as AppState);
+          if (typeof parsed === 'object' && parsed !== null && 'type' in parsed && 'data' in parsed) {
+            if (parsed.type === 'state' && typeof parsed.data === 'object' && parsed.data !== null) {
+              setState(parsed.data as AppState);
+            } else if (parsed.type === 'alert' && typeof parsed.data === 'object' && parsed.data !== null) {
+              const alert = parsed.data as { id?: string; title?: string; message?: string };
+              if (
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted' &&
+                alert.title &&
+                alert.message
+              ) {
+                try {
+                  new Notification(alert.title, {
+                    body: alert.message,
+                    tag: alert.id,
+                  });
+                } catch {
+                }
+              }
+            }
           }
         } catch {
         }
@@ -327,6 +338,27 @@ export function App() {
             onSaveNickname={(accountId, nickname) =>
               postJson('/api/accounts/nickname', { accountId, nickname })
             }
+            onDismissAlert={(id) => postJson('/api/alerts/dismiss', id ? { id } : {})}
+            onCheckAccountLimits={async (accountId) => {
+              try {
+                const res = await fetch(`/api/accounts/limits?accountId=${accountId}`);
+                if (!res.ok) return null;
+                return (await res.json()) as {
+                  accountId: number;
+                  limits: Array<{
+                    active: boolean;
+                    totalBy?: string;
+                    longLimit?: number | null;
+                    shortLimit?: number | null;
+                    exposedLimit?: number | null;
+                    maxOpeningOrderQty?: number | null;
+                    maxClosingOrderQty?: number | null;
+                  }>;
+                };
+              } catch {
+                return null;
+              }
+            }}
             onNavigateConnections={() => setActiveTab('connections')}
           />
         )}
