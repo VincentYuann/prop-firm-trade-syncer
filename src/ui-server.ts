@@ -31,6 +31,7 @@ import {
   writeCredentialsStore as persistCredentialsStore,
   writeTokenStore as persistTokenStore,
 } from './server/stores.js';
+import { acquireInstanceLock, notifyInstanceBlockedAndExit } from './server/instance-lock.js';
 import { getNext1700CtEpochMs } from './server/time.js';
 import type {
   AccountLockoutStatus,
@@ -407,14 +408,15 @@ function rebuildSyncers(): void {
         persistence: syncerStore,
         onEvent: (ev) => {
           pushLog(`[sync:${ev.level}] ${ev.message}`);
-          pushAlert(
-            ev.level,
+          const title =
             ev.code === 'order_skipped_qty'
-              ? `TradeSync Warning · ${ev.followerAccountName}`
-              : `TradeSync Error · ${ev.followerAccountName}`,
-            ev.message,
-            ev.followerAccountName,
-          );
+              ? `Order Skipped · ${ev.followerAccountName}`
+              : ev.code === 'order_skipped_orphan'
+                ? `Orphan TP/SL Skipped · ${ev.followerAccountName}`
+                : ev.code === 'order_uncertain'
+                  ? `Uncertain Order · ${ev.followerAccountName}`
+                  : `TradeSync Error · ${ev.followerAccountName}`;
+          pushAlert(ev.level, title, ev.message, ev.followerAccountName);
         },
       }),
     );
@@ -2035,6 +2037,18 @@ setInterval(() => {
   pruneExpiredIntradayLock(true);
   void refreshAccountLockoutStatuses();
 }, 30_000).unref();
+
+acquireInstanceLock(DATA_DIR, PORT);
+
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    notifyInstanceBlockedAndExit(
+      `TradeSync port ${PORT} is already in use by another process. Close the existing TradeSync window before starting another copy.`,
+    );
+  }
+  console.error('[ui-server] Server error:', err);
+  process.exit(1);
+});
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[ui-server] Listening on http://127.0.0.1:${PORT}`);
