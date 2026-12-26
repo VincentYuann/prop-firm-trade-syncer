@@ -646,16 +646,37 @@ export function CockpitView({
                       {isLeader ? (
                         <span className="inline-block pl-2 font-mono text-[12px] text-dark-on-muted">1x</span>
                       ) : (
-                        <div className="flex flex-col items-start gap-1">
+                        <div className="flex items-center gap-1.5">
                           <RatioCombobox
                             accountName={acc.name}
                             value={followerCfg.ratio}
                             onChange={(nextRatio) => handleRatioChange(acc.id, nextRatio)}
                           />
-                          {ratioWarnings[acc.id] && (
-                            <span className="text-[12px] text-master-gold leading-snug max-w-[210px]">
-                              {ratioWarnings[acc.id]}
-                            </span>
+                          {ratioWarnings[acc.id] ? (
+                            <Popover>
+                              <PopoverTrigger asChild>
+                                <button
+                                  type="button"
+                                  title={ratioWarnings[acc.id]}
+                                  aria-label={`Ratio warning for ${acc.name}: ${ratioWarnings[acc.id]}`}
+                                  className="inline-flex items-center justify-center w-6 h-6 rounded text-master-gold hover:bg-dark-surface-high shrink-0 cursor-pointer"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                                    warning
+                                  </span>
+                                </button>
+                              </PopoverTrigger>
+                              <PopoverContent
+                                side="top"
+                                align="start"
+                                sideOffset={6}
+                                className="max-w-[240px] px-3 py-2 text-[12px] leading-snug text-master-gold bg-dark-surface-high border border-dark-border rounded-md shadow-lg"
+                              >
+                                {ratioWarnings[acc.id]}
+                              </PopoverContent>
+                            </Popover>
+                          ) : (
+                            <span className="w-6 h-6 shrink-0" aria-hidden="true" />
                           )}
                         </div>
                       )}
