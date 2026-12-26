@@ -261,7 +261,7 @@ export function CalendarView() {
                     )}
                     {isPast && <span className="text-[11px] text-dark-on-muted">Completed</span>}
                   </div>
-                  <span className="font-mono text-[11px] text-dark-on-muted">
+                  <span className="font-mono text-[12px] text-dark-on-muted">
                     {group.events.length} event{group.events.length === 1 ? '' : 's'}
                   </span>
                 </div>

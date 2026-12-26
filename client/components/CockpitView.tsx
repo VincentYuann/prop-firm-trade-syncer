@@ -138,20 +138,7 @@ export function CockpitView({
 }: CockpitViewProps) {
   const [privacyMode, setPrivacyMode] = useState(false);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('All');
-  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
-  );
   const [ratioWarnings, setRatioWarnings] = useState<Record<number, string>>({});
-
-  const requestDesktopAlerts = async () => {
-    if (typeof Notification === 'undefined') return;
-    try {
-      const result = await Notification.requestPermission();
-      setNotifPermission(result);
-    } catch {
-      setNotifPermission(Notification.permission);
-    }
-  };
 
   const handleRatioChange = async (accountId: number, nextRatio: number): Promise<boolean> => {
     const ok = await onChangeRatio(accountId, nextRatio);
@@ -418,34 +405,6 @@ export function CockpitView({
           </button>
           <button
             type="button"
-            onClick={() => void requestDesktopAlerts()}
-            disabled={notifPermission === 'unsupported' || notifPermission === 'denied'}
-            title={
-              notifPermission === 'granted'
-                ? 'Desktop pop-up alerts are enabled for warnings and errors'
-                : notifPermission === 'denied'
-                  ? 'Desktop notifications are blocked in your browser settings'
-                  : 'Enable Windows/macOS pop-up alerts while trading on TradingView'
-            }
-            className={`inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded border text-[12px] font-semibold cursor-pointer disabled:opacity-50 ${
-              notifPermission === 'granted'
-                ? 'bg-profit-bg/30 border-profit/40 text-profit'
-                : 'bg-dark-surface border-dark-border hover:bg-dark-surface-high text-dark-on-surface'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-              {notifPermission === 'granted' ? 'notifications_active' : 'notifications'}
-            </span>
-            <span>
-              {notifPermission === 'granted'
-                ? 'Alerts On'
-                : notifPermission === 'denied'
-                  ? 'Alerts Blocked'
-                  : 'Enable Alerts'}
-            </span>
-          </button>
-          <button
-            type="button"
             onClick={() => setPrivacyMode((p) => !p)}
             aria-label="Toggle account ID privacy"
             title="Toggle account ID privacy"
@@ -474,7 +433,7 @@ export function CockpitView({
               className={`px-3 py-2 rounded-md border flex items-start justify-between gap-3 text-[12px] ${
                 alert.level === 'error'
                   ? 'bg-flatten-red/15 border-flatten-red/40 text-loss'
-                  : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  : 'bg-master-gold/10 border-master-gold/50 text-master-gold'
               }`}
             >
               <div className="min-w-0 flex items-start gap-2">
@@ -687,14 +646,14 @@ export function CockpitView({
                       {isLeader ? (
                         <span className="inline-block pl-2 font-mono text-[12px] text-dark-on-muted">1x</span>
                       ) : (
-                        <div className="flex flex-col gap-1">
+                        <div className="flex flex-col items-start gap-1">
                           <RatioCombobox
                             accountName={acc.name}
                             value={followerCfg.ratio}
                             onChange={(nextRatio) => handleRatioChange(acc.id, nextRatio)}
                           />
                           {ratioWarnings[acc.id] && (
-                            <span className="text-[11px] text-amber-300 leading-tight max-w-[210px]">
+                            <span className="text-[12px] text-master-gold leading-snug max-w-[210px]">
                               {ratioWarnings[acc.id]}
                             </span>
                           )}

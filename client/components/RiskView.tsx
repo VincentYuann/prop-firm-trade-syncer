@@ -257,10 +257,10 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                             <span className="font-mono font-semibold">{acc.nickname || acc.name}</span>
                             {role && (
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide ${
+                                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tracking-wide ${
                                   role === 'MASTER'
                                     ? 'bg-master-gold/15 text-master-gold border border-master-gold/30'
-                                    : 'bg-brand-blue/15 text-brand-blue border border-brand-blue/30'
+                                    : 'bg-brand-blue/20 text-dark-on-surface border border-brand-blue/50'
                                 }`}
                               >
                                 {role}
@@ -282,7 +282,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                           <div className="flex items-center gap-1.5">
                             <span>{formatAutoLiqSummary(acc)}</span>
                             {autoLiqLocked && (
-                              <span className="px-1.5 py-0.5 rounded bg-master-gold/15 border border-master-gold/30 text-master-gold text-[10px] font-sans font-semibold">
+                              <span className="px-1.5 py-0.5 rounded bg-master-gold/15 border border-master-gold/30 text-master-gold text-[11px] font-sans font-semibold">
                                 Locked
                               </span>
                             )}
@@ -367,7 +367,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                   <div className="text-[12px] font-semibold text-dark-on-surface">
                                     Daily Limits · <span className="font-mono">{acc.name}</span>
                                   </div>
-                                  <div className="text-[11px] text-dark-on-muted">
+                                  <div className="text-[12px] text-dark-on-muted">
                                     Saved on Tradovate for this account. Can be updated anytime unless locked.
                                   </div>
                                 </div>
@@ -387,8 +387,8 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                 )}
                               </div>
 
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                <div className="flex flex-col gap-1.5 p-2.5 rounded bg-dark-surface border border-dark-border">
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-dark-border/70">
+                                <div className="flex flex-col gap-1.5">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dll-${acc.id}`}>
@@ -445,7 +445,7 @@ export function RiskView({ state, onUpdateAutoLiq, onLockAccounts }: RiskViewPro
                                   )}
                                 </div>
 
-                                <div className="flex flex-col gap-1.5 p-2.5 rounded bg-dark-surface border border-dark-border">
+                                <div className="flex flex-col gap-1.5 md:border-l md:border-dark-border/70 md:pl-4">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <label className="text-[12px] font-medium text-dark-on-surface block" htmlFor={`dpt-${acc.id}`}>

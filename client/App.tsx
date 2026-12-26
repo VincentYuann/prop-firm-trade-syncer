@@ -61,6 +61,40 @@ export function App() {
       ? 'light'
       : 'dark',
   );
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  );
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem('tradesync-alerts') !== 'off';
+  });
+  const alertsEnabledRef = useRef(alertsEnabled);
+
+  useEffect(() => {
+    alertsEnabledRef.current = alertsEnabled;
+    try {
+      window.localStorage.setItem('tradesync-alerts', alertsEnabled ? 'on' : 'off');
+    } catch {
+    }
+  }, [alertsEnabled]);
+
+  const toggleDesktopAlerts = async () => {
+    if (typeof Notification === 'undefined') return;
+    if (notifPermission === 'granted') {
+      setAlertsEnabled((prev) => !prev);
+      return;
+    }
+    if (notifPermission === 'denied') return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+      if (result === 'granted') {
+        setAlertsEnabled(true);
+      }
+    } catch {
+      setNotifPermission(Notification.permission);
+    }
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -129,6 +163,7 @@ export function App() {
             } else if (parsed.type === 'alert' && typeof parsed.data === 'object' && parsed.data !== null) {
               const alert = parsed.data as { id?: string; title?: string; message?: string };
               if (
+                alertsEnabledRef.current &&
                 typeof Notification !== 'undefined' &&
                 Notification.permission === 'granted' &&
                 alert.title &&
@@ -257,6 +292,39 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void toggleDesktopAlerts()}
+              disabled={notifPermission === 'unsupported' || notifPermission === 'denied'}
+              aria-pressed={notifPermission === 'granted' && alertsEnabled}
+              title={
+                notifPermission === 'granted'
+                  ? alertsEnabled
+                    ? 'Desktop pop-up alerts are ON (click to mute)'
+                    : 'Desktop pop-up alerts are muted (click to turn back on)'
+                  : notifPermission === 'denied'
+                    ? 'Desktop notifications are blocked in your browser settings'
+                    : 'Enable Windows/macOS pop-up alerts while trading on TradingView'
+              }
+              className={`inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded border text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                notifPermission === 'granted' && alertsEnabled
+                  ? 'bg-profit-bg/30 border-profit/40 text-profit hover:bg-profit-bg/45'
+                  : 'bg-dark-surface border-dark-border hover:bg-dark-surface-high text-dark-on-muted hover:text-dark-on-surface'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                {notifPermission === 'granted' && alertsEnabled ? 'notifications_active' : 'notifications_off'}
+              </span>
+              <span className="hidden sm:inline">
+                {notifPermission === 'granted'
+                  ? alertsEnabled
+                    ? 'Alerts On'
+                    : 'Alerts Off'
+                  : notifPermission === 'denied'
+                    ? 'Alerts Blocked'
+                    : 'Alerts'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
