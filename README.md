@@ -20,19 +20,17 @@ Double-click **`start.bat`** *(Windows only)* in the project folder. It installs
 - **`start.bat`** *(Windows)* — One-click launcher that installs missing dependencies, starts the app, and opens `http://localhost:5173`. (Does not affect macOS or Linux users.)
 
 ## Safety & Reliability
-This tool is built to protect against the most common trade-copier failure modes (especially leftover orders after disconnects or exits):
-
-- **No leftover orders:** Every copied order is tagged and saved locally so if the app restarts or reconnects, it can recognize and cancel any follower orders left behind after your main account exits.
-- **Flat-account safety net:** If your main account is flat but a follower account is still holding contracts (from a manual close, partial fill, or ratio mismatch), the failsafe automatically closes the stray position and cancels leftover orders.
-- **No accidental direction flips:** Closing orders are capped to the follower's actual open size so exiting your main account never flips a follower into the opposite direction.
-- **Consistent small-multiplier handling:** Market and Limit/Stop orders follow the same rounding rule, so very small multipliers (like `0.25x` on a 1-contract trade) consistently skip instead of sneaking in a 1-contract order.
-- **Clear error reporting:** Rejections from Tradovate (such as exceeding a firm's size limit or trading while locked) are surfaced with Tradovate's exact message rather than failing silently.
-- **Desktop alerts & Cockpit banner:** Click **Enable Alerts** in Cockpit to receive Windows/macOS pop-up notifications for warnings and errors (skipped trades, order rejections, expired sessions) even while trading on TradingView. Alerts also stay pinned inside Cockpit until dismissed.
-- **Ratio limit heads-up:** When you adjust a follower's multiplier, TradeSync checks Tradovate's real account limits (`userAccountPositionLimit` / `userAccountRiskParameter`, nothing hardcoded) and warns right away if the ratio looks too large or rounds 1-lot orders down to `0`. Actual per-product size limits are left to Tradovate itself (since caps differ across MNQ/NQ/ES/MES and eval vs. funded accounts).
-- **Single-instance lock:** Launching a second copy on the same computer is blocked automatically (`data/.tradesync.lock` + port check) with a native OS pop-up (Windows, macOS, Linux fallback) so two copiers can't double-trade the same accounts.
-- **Cross-platform encrypted saved credentials:** Saved auto-login passwords in `data/.credentials.json` are encrypted with AES-256-GCM (Node built-in `crypto`) using a random key stored outside OneDrive (`%LOCALAPPDATA%\tradesync\credentials.key` on Windows, `~/Library/Application Support/tradesync/credentials.key` on macOS, `~/.config/tradesync/credentials.key` on Linux). Clicking **Auto** still decrypts in memory so you can inspect or edit them.
-- **No blind retries on order timeouts:** If an `order/placeorder` call times out or disconnects without a clear answer, TradeSync marks the order uncertain instead of resending (preventing duplicate fills), alerts you in Cockpit, and reconciles it automatically via its `clOrdId` tag if Tradovate confirms it.
-- **Safe offline testing & honest limits:** Automated tests run completely offline against a fake simulated broker — they never touch a real or prop-firm account. While the code is checked against Tradovate's official API spec and unit-tested for known failure modes, no mock test can guarantee 100% live broker behavior. Always double-check positions directly in Tradovate after trading or network drops.
+- **Tagged orders:** Copies are tagged (`clOrdId`/`text`) and persisted in SQLite so restarts clean up leftover orders.
+- **Orphan TP/SL guard:** Child orders whose parent entry failed on a follower are skipped immediately.
+- **Flat-account failsafe:** Closes stray follower positions if the main account goes flat while a follower stays open.
+- **No accidental flips:** Closing orders are capped to the follower's actual open size.
+- **No blind retries:** Timed-out orders are marked uncertain and reconciled by tag instead of resent.
+- **Consistent rounding:** Small multipliers (e.g., `0.25x` on 1 lot) skip consistently across Market and Limit/Stop orders.
+- **Broker-driven limits:** Warns using Tradovate's real account limits (`userAccountPositionLimit` / `userAccountRiskParameter`) — nothing hardcoded.
+- **Single-instance lock:** Blocks a second copy on the same PC with a native OS warning pop-up.
+- **Encrypted local creds:** `data/.credentials.json` uses AES-256-GCM with the key stored outside OneDrive.
+- **Clear alerts:** Tradovate rejections and warnings show in Cockpit and via optional desktop notifications.
+- **Offline tests:** Unit tests run against a mock broker (never real accounts); always verify positions directly in Tradovate after disconnects.
 
 ## Dev & Test Commands
 - `npm test` — Run unit tests (`vitest`)
